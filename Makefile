@@ -59,6 +59,8 @@ test: test-report | $(BUILD_DIR)
 	$(BUILD_DIR)/menu-tests
 	$(CXX) $(CXXFLAGS) tests/SchedulerTests.cpp src/model/Model.cpp src/model/MemoryManager.cpp src/model/Process.cpp src/view/ProcessReportView.cpp -o $(BUILD_DIR)/scheduler-tests
 	$(BUILD_DIR)/scheduler-tests
+	$(CXX) $(CXXFLAGS) tests/MemoryTests.cpp src/model/Model.cpp src/model/MemoryManager.cpp src/model/Process.cpp src/view/ProcessReportView.cpp -o $(BUILD_DIR)/memory-tests
+	$(BUILD_DIR)/memory-tests
 
 test-report: | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) tests/SnapshotTests.cpp src/model/Model.cpp src/model/MemoryManager.cpp src/model/Process.cpp src/view/ProcessReportView.cpp src/controller/commands/ScreenLsCommand.cpp src/controller/commands/ReportUtilCommand.cpp -o $(BUILD_DIR)/snapshot-tests

@@ -63,6 +63,9 @@ private:
     void run();
     void advance();
     void create(const std::string& name, std::uint64_t memorySize);
+    bool tryCreate(const std::string& name, std::uint64_t memorySize, std::string& message);
+    std::uint64_t rollMemorySize() const;
+    bool pagesReady(const Process& process);
     void enqueue(Entry* entry);
     mutable std::mutex mutex_;
     std::condition_variable changed_;

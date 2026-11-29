@@ -125,6 +125,7 @@ bool Model::initialize(const std::string& path, std::string& message) {
     if (initialized_) { message = "Already initialized."; return false; }
     try {
         config_ = readConfig(path);
+        memoryManager_.initialize(config_.maxOverallMem, config_.memPerFrame);
         cores_.resize(config_.cpus);
         worker_ = std::thread(&Model::run, this);
         initialized_ = true;
@@ -160,17 +161,41 @@ void Model::create(const std::string& name, std::uint64_t memorySize) {
     entry->delay = config_.delay;
     entry->timestamp = currentTimestamp();
     processes_.push_back(std::move(entry));
+    memoryManager_.registerProcess(nextId_, memorySize);
     try { enqueue(processes_.back().get()); }
-    catch (...) { processes_.pop_back(); throw; }
+    catch (...) { memoryManager_.releaseProcess(nextId_); processes_.pop_back(); throw; }
     ++nextId_;
 }
 
+// Power-of-two size in [min-mem-per-proc, max-mem-per-proc], seeded by process ID.
+std::uint64_t Model::rollMemorySize() const {
+    unsigned low = 0, high = 0;
+    while (low < 63 && (std::uint64_t{1} << low) < config_.minMemPerProc) ++low;
+    while (high < 63 && (std::uint64_t{2} << high) <= config_.maxMemPerProc) ++high;
+    if (low > high) return config_.minMemPerProc;
+    std::mt19937 random(static_cast<std::uint32_t>(nextId_ * 2654435761u));
+    return std::uint64_t{1} << std::uniform_int_distribution<unsigned>(low, high)(random);
+}
+
+// Demand paging: fault in every page the next instruction needs before it runs.
+bool Model::pagesReady(const Process& process) {
+    if (!memoryManager_.isInitialized()) return true;
+    for (auto page : process.requiredPages(memoryManager_.frameSize()))
+        if (!memoryManager_.ensurePageLoaded(process.id(), page)) return false;
+    return true;
+}
+
 bool Model::createProcess(const std::string& name, std::string& message) {
-    return createProcess(name, config_.minMemPerProc, message);
+    std::lock_guard<std::mutex> lock(mutex_);
+    return tryCreate(name, rollMemorySize(), message);
 }
 
 bool Model::createProcess(const std::string& name, std::uint64_t memorySize, std::string& message) {
     std::lock_guard<std::mutex> lock(mutex_);
+    return tryCreate(name, memorySize, message);
+}
+
+bool Model::tryCreate(const std::string& name, std::uint64_t memorySize, std::string& message) {
     if (!initialized_) { message = "Run initialize first."; return false; }
     if (name.empty()) { message = "Process name cannot be empty."; return false; }
     for (const auto& entry : processes_)
@@ -248,7 +273,7 @@ void Model::advance() {
             exists = false;
             for (const auto& entry : processes_) if (entry->process->name() == name) exists = true;
         } while (exists);
-        try { create(name, config_.minMemPerProc); } catch (const std::exception&) { generating_ = false; }
+        try { create(name, rollMemorySize()); } catch (const std::exception&) { generating_ = false; }
         nextBatch_ = tick_ + config_.batchFrequency;
     }
     for (const auto& entry : processes_) {
@@ -267,11 +292,12 @@ void Model::advance() {
     // Dispatch all cores before executing, preventing a requeued process from
     // running on a second core during the same tick.
     for (auto& core : cores_) {
-        if (!core.entry) continue;
+        if (!core.entry) { ++idleTicks_; continue; }
+        ++activeTicks_;
         ++core.slice;
         bool executed = false;
         if (core.entry->delay) --core.entry->delay;
-        else {
+        else if (pagesReady(*core.entry->process)) {
             const auto oldLogCount = core.entry->process->logs().size();
             core.entry->process->step(tick_);
             const auto& logs = core.entry->process->logs();
@@ -282,7 +308,10 @@ void Model::advance() {
             executed = true;
         }
         auto state = core.entry->process->state();
-        if (executed && (state == Process::State::Finished || state == Process::State::Sleeping)) {
+        if (executed && (state == Process::State::Finished || state == Process::State::Violated)) {
+            memoryManager_.releaseProcess(core.entry->process->id());
+            core.entry->core = -1; core.entry = nullptr;
+        } else if (executed && state == Process::State::Sleeping) {
             core.entry->core = -1; core.entry = nullptr;
         } else if (config_.scheduler == "rr" && core.slice >= config_.quantum) {
             enqueue(core.entry);
