@@ -91,8 +91,22 @@ Instruction Instruction::loop(std::vector<Instruction> body, std::uint32_t repea
     return result;
 }
 
-Process::Process(std::uint64_t id, std::string name, std::vector<Instruction> program)
-    : id_(id), name_(std::move(name)), program_(std::move(program)) {
+Instruction Instruction::read(std::string variable, std::uint64_t address) {
+    Instruction result{Type::Read, std::move(variable)};
+    result.left = static_cast<std::int64_t>(address);
+    return result;
+}
+Instruction Instruction::write(std::uint64_t address, Operand value) {
+    Instruction result{Type::Write, {}};
+    result.left = static_cast<std::int64_t>(address);
+    result.right = std::move(value);
+    return result;
+}
+
+Process::Process(std::uint64_t id, std::string name, std::vector<Instruction> program,
+                 std::uint64_t memorySize, MemoryManager* memoryManager)
+    : id_(id), name_(std::move(name)), program_(std::move(program)),
+      memorySize_(memorySize), memoryManager_(memoryManager) {
     validate(program_);
     stack_.push_back({&program_, 0, 1});
     normalize();
@@ -154,8 +168,13 @@ Process::StepResult Process::step(std::uint64_t tick) {
         break;
     }
     case Type::For: break; // normalize handles loop control without expanding the program.
+    case Type::Read:  // #1 contract stub; Member B implements in #6.
+    case Type::Write: break;
     }
     ++executed_;
     if (state_ != State::Sleeping) normalize();
     return StepResult::Executed;
 }
+
+// #1 contract stub; Member B implements in #6.
+std::vector<std::uint32_t> Process::requiredPages(std::uint64_t) const { return {}; }

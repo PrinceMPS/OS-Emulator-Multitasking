@@ -14,6 +14,8 @@ struct ProcessSnapshot {
     std::uint64_t currentInstruction = 0;
     std::uint64_t totalInstructions = 0;
     std::string status = "Ready";
+    std::uint64_t id = 0;          // PID for process-smi
+    std::uint64_t memoryUsage = 0; // bytes allocated to this process
 
     ProcessSnapshot() = default;
     ProcessSnapshot(std::string processName,
@@ -36,6 +38,14 @@ struct SystemSnapshot {
     std::uint32_t coresAvailable = 0;
     std::vector<ProcessSnapshot> runningProcesses;
     std::vector<ProcessSnapshot> finishedProcesses;
+    std::uint64_t totalMemory = 0;
+    std::uint64_t usedMemory = 0;
+    std::uint64_t freeMemory = 0;
+    std::uint64_t idleTicks = 0;
+    std::uint64_t activeTicks = 0;
+    std::uint64_t totalTicks = 0;
+    std::uint64_t pagesPagedIn = 0;
+    std::uint64_t pagesPagedOut = 0;
 };
 
 // Provider Interface

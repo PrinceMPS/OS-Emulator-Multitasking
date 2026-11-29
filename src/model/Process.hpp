@@ -8,11 +8,13 @@
 #include <vector>
 #include <utility>
 
+class MemoryManager;
+
 using Operand = std::variant<std::int64_t, std::string>;
 
 // Programs are constructed by the application, not parsed from console input.
 struct Instruction {
-    enum class Type { Print, Declare, Add, Subtract, Sleep, For };
+    enum class Type { Print, Declare, Add, Subtract, Sleep, For, Read, Write };
     Type type;
     std::string target;
     Operand left = std::int64_t{0};
@@ -29,6 +31,9 @@ struct Instruction {
     static Instruction subtract(std::string target, Operand left, Operand right);
     static Instruction sleep(unsigned ticks);
     static Instruction loop(std::vector<Instruction> body, std::uint32_t repeats);
+    // READ stores the address in `left`; WRITE stores the address in `left`, value in `right`.
+    static Instruction read(std::string variable, std::uint64_t address);
+    static Instruction write(std::uint64_t address, Operand value);
 };
 
 // Seeded generation makes workloads reproducible. Count is executed leaf instructions,
@@ -38,10 +43,11 @@ std::vector<Instruction> generateProgram(const std::string& processName,
 
 class Process {
 public:
-    enum class State { Ready, Sleeping, Finished };
+    enum class State { Ready, Sleeping, Finished, Violated };
     enum class StepResult { Executed, Sleeping, Finished };
 
-    Process(std::uint64_t id, std::string name, std::vector<Instruction> program);
+    Process(std::uint64_t id, std::string name, std::vector<Instruction> program,
+            std::uint64_t memorySize = 64, MemoryManager* memoryManager = nullptr);
     // Execute at most one leaf instruction. Calls while sleeping do no work.
     // After SLEEP(X) at tick T, execution is eligible at T + X (next call for X=0).
     StepResult step(std::uint64_t tick);
@@ -52,6 +58,12 @@ public:
     const std::unordered_map<std::string, std::uint16_t>& variables() const { return variables_; }
     std::uint64_t executedInstructions() const { return executed_; }
     std::uint64_t wakeTick() const { return wakeTick_; }
+    std::uint64_t memorySize() const { return memorySize_; }
+    const std::string& violationTimestamp() const { return violationTimestamp_; }
+    const std::string& violationAddress() const { return violationAddress_; }
+    // Virtual pages the next leaf instruction touches (page 0 for the symbol table,
+    // plus the target page(s) of an in-bounds READ/WRITE).
+    std::vector<std::uint32_t> requiredPages(std::uint64_t frameSize) const;
 
 private:
     struct Frame {
@@ -76,4 +88,8 @@ private:
     State state_ = State::Ready;
     std::uint64_t wakeTick_ = 0;
     std::uint64_t executed_ = 0;
+    std::uint64_t memorySize_ = 64;
+    MemoryManager* memoryManager_ = nullptr;
+    std::string violationTimestamp_;
+    std::string violationAddress_;
 };

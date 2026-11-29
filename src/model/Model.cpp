@@ -146,15 +146,17 @@ void Model::enqueue(Entry* entry) {
     entry->queued = true;
 }
 
-void Model::create(const std::string& name) {
+void Model::create(const std::string& name, std::uint64_t memorySize) {
     std::mt19937 random(static_cast<std::uint32_t>(nextId_));
     const auto count = std::uniform_int_distribution<std::uint64_t>(
         config_.minInstructions, config_.maxInstructions)(random);
     auto program = generateProgram(name, static_cast<std::size_t>(count), random());
     const auto total = instructionCount(program);
     auto entry = std::make_unique<Entry>();
-    entry->process = std::make_unique<Process>(nextId_, name, std::move(program));
+    entry->process = std::make_unique<Process>(nextId_, name, std::move(program),
+                                               memorySize, &memoryManager_);
     entry->total = total;
+    entry->memorySize = memorySize;
     entry->delay = config_.delay;
     entry->timestamp = currentTimestamp();
     processes_.push_back(std::move(entry));
@@ -164,16 +166,31 @@ void Model::create(const std::string& name) {
 }
 
 bool Model::createProcess(const std::string& name, std::string& message) {
+    return createProcess(name, config_.minMemPerProc, message);
+}
+
+bool Model::createProcess(const std::string& name, std::uint64_t memorySize, std::string& message) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!initialized_) { message = "Run initialize first."; return false; }
     if (name.empty()) { message = "Process name cannot be empty."; return false; }
     for (const auto& entry : processes_)
         if (entry->process->name() == name) { message = "Process " + name + " already exists."; return false; }
-    try { create(name); }
+    try { create(name, memorySize); }
     catch (const std::exception& error) { message = std::string("Cannot create process: ") + error.what(); return false; }
     message = "Created process " + name + ".";
     return true;
 }
+
+// #1 contract stubs below; Members C / D implement in #10 / #11 / #12.
+bool Model::createProcessWithInstructions(const std::string&, std::uint64_t,
+                                          std::vector<Instruction>, std::string& message) {
+    message = "screen -c is not implemented yet.";
+    return false;
+}
+
+ViolationInfo Model::getViolation(const std::string&) const { return {}; }
+std::string Model::processSmiReport() const { return "process-smi is not implemented yet."; }
+std::string Model::vmstatReport() const { return "vmstat is not implemented yet."; }
 
 bool Model::canAttach(const std::string& name) const {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -231,7 +248,7 @@ void Model::advance() {
             exists = false;
             for (const auto& entry : processes_) if (entry->process->name() == name) exists = true;
         } while (exists);
-        try { create(name); } catch (const std::exception&) { generating_ = false; }
+        try { create(name, config_.minMemPerProc); } catch (const std::exception&) { generating_ = false; }
         nextBatch_ = tick_ + config_.batchFrequency;
     }
     for (const auto& entry : processes_) {
