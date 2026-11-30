@@ -151,7 +151,7 @@ void Model::create(const std::string& name, std::uint64_t memorySize) {
     std::mt19937 random(static_cast<std::uint32_t>(nextId_));
     const auto count = std::uniform_int_distribution<std::uint64_t>(
         config_.minInstructions, config_.maxInstructions)(random);
-    auto program = generateProgram(name, static_cast<std::size_t>(count), random());
+    auto program = generateProgram(name, static_cast<std::size_t>(count), random(), memorySize);
     const auto total = instructionCount(program);
     auto entry = std::make_unique<Entry>();
     entry->process = std::make_unique<Process>(nextId_, name, std::move(program),

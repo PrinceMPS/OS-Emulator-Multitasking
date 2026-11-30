@@ -35,10 +35,17 @@ std::string wallClock() {
 
 
 std::vector<Instruction> generateProgram(const std::string& processName,
-                                         std::size_t count, std::uint32_t seed) {
+                                         std::size_t count, std::uint32_t seed,
+                                         std::uint64_t memorySize) {
     std::mt19937 random(seed);
     std::vector<Instruction> program;
     program.reserve(count);
+
+    const auto randomAddress = [&]() -> std::uint64_t {
+        if (memorySize < 2) return 0;
+        return (static_cast<std::uint64_t>(random()) % (memorySize / 2)) * 2;
+    };
+
     for (std::size_t i = 0; i < count; ++i) {
         const auto value = static_cast<std::int64_t>(random() % 65536);
         switch (random() % 6) {
@@ -55,6 +62,12 @@ std::vector<Instruction> generateProgram(const std::string& processName,
             i += repeats - 1;
             break;
         }
+        case 6:
+            program.push_back(Instruction::read("x", randomAddress()));
+            break;
+        case 7:
+            program.push_back(Instruction::write(randomAddress(), std::string("x")));
+            break;
         }
     }
     return program;
