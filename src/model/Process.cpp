@@ -219,11 +219,46 @@ Process::StepResult Process::step(std::uint64_t tick) {
     }
     case Type::For: break; // normalize handles loop control without expanding the program.
     case Type::Read:  // #1 contract stub; Member B implements in #6.
-    case Type::Write: break;
+    case Type::Write: {
+        const auto signedAddress = std::get<std::int64_t>(instruction.left);
+        const bool nonNegative = signedAddress >= 0;
+        const auto address = nonNegative 
+        ? static_cast<std::uint64_t>(signedAddress) : std::uint64_t{0};
+
+        const bool valid = nonNegative &&
+        (memoryManager_
+            ? memoryManager_->isValidAddress(id_, address)
+            : (address <= memorySize_ &&
+            memorySize_ - address >= sizeof(std::uint16_t)));
+
+        if (!valid){
+            state_ = State::Violated;
+            violationTimestamp_ = wallClock();
+
+            std::ostringstream formatted;
+            formatted << "0x" << std::hex << address;
+            violationAddress_ = formatted.str();
+
+            variables_.clear();
+            break;
+        }
+
+        if (instruction.type == Type::Read) {
+            const std::uint16_t value = 
+                memoryManager_ ? memoryManager_->readMemory(id_, address) : 0;
+            if (canWriteVariable(instruction.target))
+                variables_[instruction.target] = value;
+        } else {
+            const std::uint16_t value = clamp(resolve(instruction.right));
+            if (memoryManager_)
+                memoryManager_->writeMemory(id_, address, value);
+        }
+        break;
+    }
     }
     ++executed_;
     if (state_ != State::Sleeping) normalize();
-    return StepResult::Executed;
+    return state_ == State::Violated ? StepResult::Finished : StepResult::Executed;
 }
 
 // #1 contract stub; Member B implements in #6.
