@@ -1,16 +1,38 @@
 #include "model/Process.hpp"
+#include "model/MemoryManager.hpp"
 
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
 #include <utility>
 #include <random>
+#include <chrono>
+#include <ctime>
+#include <iomanip>
+#include <sstream>
+#include <string>
 
 namespace {
 std::uint16_t clamp(std::int64_t value) {
     return static_cast<std::uint16_t>(std::clamp<std::int64_t>(value, 0, 65535));
 }
+
+std::string wallClock() {
+    const auto now = std::chrono::system_clock::now();
+    const std::time_t time = std::chrono::system_clock::to_time_t(now);
+    std::tm local{};
+#if defined(_WIN32)
+    localtime_s(&local, &time);
+#else
+    localtime_r(&time, &local);
+#endif
+    char buffer[9]{};
+    std::strftime(buffer, sizeof(buffer), "%H:%M:%S", &local);
+    return buffer;
 }
+} // namespace
+
+
 
 std::vector<Instruction> generateProgram(const std::string& processName,
                                          std::size_t count, std::uint32_t seed) {
