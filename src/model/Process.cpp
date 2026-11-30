@@ -262,4 +262,53 @@ Process::StepResult Process::step(std::uint64_t tick) {
 }
 
 // #1 contract stub; Member B implements in #6.
-std::vector<std::uint32_t> Process::requiredPages(std::uint64_t) const { return {}; }
+std::vector<std::uint32_t> Process::requiredPages(std::uint64_t frameSize) const {
+    std::vector<std::uint32_t> pages;
+    if (frameSize == 0 || stack_.empty() ||
+        state_ == State::Finished || state_ == State::Violated)
+        return pages;
+
+    const auto& frame = stack_.back();
+    if (frame.index >= frame.instructions->size())
+        return pages;
+
+    const auto& instruction = (*frame.instructions)[frame.index];
+    using Type = Instruction::Type;
+
+    auto addPage = [&pages](std::uint64_t page) {
+        const auto value = static_cast<std::uint32_t>(page);
+        if (std::find(pages.begin(), pages.end(), value) == pages.end())
+            pages.push_back(value);
+    };
+
+    bool writeUsesVariable = false;
+    if (instruction.type == Type::Write) {
+        const auto* name = std::get_if<std::string>(&instruction.right);
+        writeUsesVariable = name && !name->empty();
+    }
+
+    const bool touchesSymbolTable =
+        instruction.type == Type::Declare ||
+        instruction.type == Type::Add ||
+        instruction.type == Type::Subtract ||
+        instruction.type == Type::Read ||
+        (instruction.type == Type::Print && instruction.printVariable.has_value()) ||
+        writeUsesVariable;
+
+    if (touchesSymbolTable)
+        addPage(0);
+
+    if (instruction.type == Type::Read || instruction.type == Type::Write) {
+        const auto* signedAddress = std::get_if<std::int64_t>(&instruction.left);
+        if (signedAddress && *signedAddress >= 0) {
+            const auto address = static_cast<std::uint64_t>(*signedAddress);
+            if (address <= memorySize_ &&
+                memorySize_ - address >= sizeof(std::uint16_t)) {
+                addPage(address / frameSize);
+                addPage((address + 1) / frameSize);
+            }
+        }
+    }
+
+    return pages;
+}
