@@ -43,6 +43,8 @@ std::vector<Instruction> generateProgram(const std::string& processName,
 
 class Process {
 public:
+    static constexpr std::size_t maxVariables = 32; // 64-byte symbol table / 2 bytes per uint16
+
     enum class State { Ready, Sleeping, Finished, Violated };
     enum class StepResult { Executed, Sleeping, Finished };
 
@@ -78,6 +80,8 @@ private:
     Process& operator=(Process&&) = delete;
 
     void normalize();
+    bool canWriteVariable(const std::string& variable) const;
+    std::uint16_t readVariable(const std::string& variable) const;
     std::int64_t resolve(const Operand& operand);
     std::uint64_t id_;
     std::string name_;

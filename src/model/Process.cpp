@@ -50,8 +50,17 @@ void validate(const std::vector<Instruction>& program, unsigned depth = 0) {
             if (!ticks || *ticks < 0 || *ticks > 255)
                 throw std::invalid_argument("SLEEP requires uint8 ticks");
         } else if (instruction.type == Type::Declare || instruction.type == Type::Add ||
-                   instruction.type == Type::Subtract) {
+                   instruction.type == Type::Subtract || instruction.type == Type::Read) {
             if (instruction.target.empty()) throw std::invalid_argument("Variable name is empty");
+            if (instruction.type == Type::Read && !std::holds_alternative<std::int64_t>(instruction.left))
+                throw std::invalid_argument("READ requires numeric address");
+        } else if (instruction.type == Type::Write) {
+            if (!std::holds_alternative<std::int64_t>(instruction.left))
+                throw std::invalid_argument("WRITE requires numeric address");
+            if (const auto* variable = std::get_if<std::string>(&instruction.right);
+                variable && variable->empty()) {
+                throw std::invalid_argument("Variable name is empty");
+            }
         }
     }
 }
@@ -113,6 +122,7 @@ Process::Process(std::uint64_t id, std::string name, std::vector<Instruction> pr
 }
 
 void Process::normalize() {
+    if (state_ == State::Violated) return;
     while (!stack_.empty()) {
         auto& frame = stack_.back();
         if (frame.index == frame.instructions->size()) {
@@ -130,35 +140,53 @@ void Process::normalize() {
     variables_.clear();
 }
 
+bool Process::canWriteVariable(const std::string& variable) const {
+    return variables_.count(variable) > 0 || variables_.size() < maxVariables;
+}
+
+std::uint16_t Process::readVariable(const std::string& variable) const {
+    const auto it = variables_.find(variable);
+    return it != variables_.end() ? it->second : 0;
+}
+
 std::int64_t Process::resolve(const Operand& operand) {
     if (const auto* literal = std::get_if<std::int64_t>(&operand)) return clamp(*literal);
-    return variables_[std::get<std::string>(operand)];
+    const auto& name = std::get<std::string>(operand);
+    const auto it = variables_.find(name);
+    if (it != variables_.end()) return it->second;
+    if (variables_.size() < maxVariables) return variables_[name] = 0;
+    return 0;
 }
 
 Process::StepResult Process::step(std::uint64_t tick) {
-    if (state_ == State::Finished) return StepResult::Finished;
+    if (state_ == State::Finished || state_ == State::Violated) return StepResult::Finished;
     if (state_ == State::Sleeping && tick < wakeTick_) return StepResult::Sleeping;
     state_ = State::Ready;
     // A final SLEEP retains variables until its wake tick.
     normalize();
-    if (state_ == State::Finished) return StepResult::Finished;
+    if (state_ == State::Finished || state_ == State::Violated) return StepResult::Finished;
     auto& frame = stack_.back();
     const auto& instruction = (*frame.instructions)[frame.index++];
     using Type = Instruction::Type;
     switch (instruction.type) {
     case Type::Print:
         logs_.push_back(instruction.target + (instruction.printVariable
-            ? std::to_string(variables_[*instruction.printVariable]) : ""));
+            ? std::to_string(readVariable(*instruction.printVariable)) : ""));
         break;
     case Type::Declare:
-        variables_[instruction.target] = clamp(resolve(instruction.left));
+        if (canWriteVariable(instruction.target))
+            variables_[instruction.target] = clamp(resolve(instruction.left));
         break;
     case Type::Add:
-        variables_[instruction.target] = clamp(resolve(instruction.left) + resolve(instruction.right));
+    case Type::Subtract: {
+        if (!canWriteVariable(instruction.target)) break;
+        variables_.emplace(instruction.target, 0);
+        const auto lhs = resolve(instruction.left);
+        const auto rhs = resolve(instruction.right);
+        variables_[instruction.target] = clamp(
+            instruction.type == Type::Add ? lhs + rhs : lhs - rhs);
         break;
-    case Type::Subtract:
-        variables_[instruction.target] = clamp(resolve(instruction.left) - resolve(instruction.right));
-        break;
+    }
     case Type::Sleep: {
         const auto ticks = static_cast<std::uint64_t>(std::get<std::int64_t>(instruction.left));
         if (tick > std::numeric_limits<std::uint64_t>::max() - ticks)
