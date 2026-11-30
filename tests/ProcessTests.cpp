@@ -1,6 +1,8 @@
+#include "model/MemoryManager.hpp"
 #include "model/Process.hpp"
 
 #include <cassert>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 
@@ -113,6 +115,112 @@ int main() {
         try { Process badWrite(12, "badWrite", {I::write(0x100, std::string(""))}); }
         catch (const std::invalid_argument&) { rejected = true; }
         assert(rejected);
+    }
+
+    // Task #6: READ/WRITE execution, requiredPages, and generated memory accesses.
+    {
+        const auto storeA = (std::filesystem::temp_directory_path() /
+                             "csopesy-process-test-a.txt").string();
+        const auto storeB = (std::filesystem::temp_directory_path() /
+                             "csopesy-process-test-b.txt").string();
+
+        // A valid uint16 write/read round trip through the MemoryManager.
+        {
+            MemoryManager memory;
+            memory.initialize(256, 64, storeA); // 4 frames
+            memory.registerProcess(1, 64);
+
+            Process rw(1, "rw", {
+                I::write(62, std::int64_t{0xBEEF}),
+                I::read("v", 62),
+                I::print("v=", "v")
+            }, 64, &memory);
+
+            for (unsigned tick = 0; tick < 3; ++tick) rw.step(tick);
+            assert((rw.logs() == std::vector<std::string>{"v=48879"}));
+            assert(rw.state() == Process::State::Finished);
+            assert(rw.violationTimestamp().empty() && rw.violationAddress().empty());
+        }
+
+        // A uint16 access at memorySize - 1 is out of bounds and shuts the process down.
+        {
+            MemoryManager memory;
+            memory.initialize(256, 64, storeB);
+            memory.registerProcess(2, 64);
+
+            Process bad(2, "bad", {
+                I::declare("x", 7),
+                I::write(64, std::string("x"))
+            }, 64, &memory);
+
+            assert(bad.step(0) == Process::StepResult::Executed);
+            assert(bad.step(1) == Process::StepResult::Finished);
+            assert(bad.state() == Process::State::Violated);
+            assert(bad.violationAddress() == "0x40");
+
+            const auto timestamp = bad.violationTimestamp();
+            assert(timestamp.size() == 8 && timestamp[2] == ':' && timestamp[5] == ':');
+            assert(bad.variables().empty());
+            assert(bad.step(2) == Process::StepResult::Finished);
+        }
+
+        // The next instruction's symbol-table and data pages are reported.
+        {
+            Process pages(3, "pages", {I::write(63, std::string("x"))}, 128);
+            assert((pages.requiredPages(64) == std::vector<std::uint32_t>{0, 1}));
+
+            Process readPage(4, "readPage", {I::read("v", 62)}, 64);
+            assert((readPage.requiredPages(64) == std::vector<std::uint32_t>{0}));
+
+            Process outOfBounds(5, "oob", {I::write(1000, std::int64_t{1})}, 64);
+            assert(outOfBounds.requiredPages(64).empty());
+            assert(outOfBounds.requiredPages(0).empty());
+
+            Process literal(6, "literal", {I::print("no memory access")}, 64);
+            assert(literal.requiredPages(64).empty());
+        }
+
+        // READ cannot insert a 33rd variable into the symbol table.
+        {
+            std::vector<Instruction> program;
+            for (int i = 0; i < 32; ++i)
+                program.push_back(I::declare("v" + std::to_string(i), i));
+            program.push_back(I::read("extra", 0));
+            program.push_back(I::sleep(1));
+
+            Process cappedRead(7, "cappedRead", std::move(program), 64);
+            for (unsigned tick = 0; tick < 34; ++tick) cappedRead.step(tick);
+            assert(cappedRead.state() == Process::State::Sleeping);
+            assert(cappedRead.variables().size() == Process::maxVariables);
+            assert(cappedRead.variables().count("extra") == 0);
+        }
+
+        // Generated programs include in-bounds READ/WRITE instructions.
+        {
+            bool sawRead = false, sawWrite = false;
+            for (unsigned seed = 0; seed < 50; ++seed) {
+                const auto program = generateProgram("generated-memory", 50, seed, 64);
+                for (const auto& instruction : program) {
+                    if (instruction.type != I::Type::Read && instruction.type != I::Type::Write)
+                        continue;
+                    sawRead = sawRead || instruction.type == I::Type::Read;
+                    sawWrite = sawWrite || instruction.type == I::Type::Write;
+                    const auto address = std::get<std::int64_t>(instruction.left);
+                    assert(address >= 0 && address <= 62 && address % 2 == 0);
+                }
+
+                Process generated(100 + seed, "generated-memory", program, 64);
+                for (unsigned tick = 0; tick < 100000 &&
+                     generated.state() != Process::State::Finished; ++tick) {
+                    generated.step(tick);
+                }
+                assert(generated.state() == Process::State::Finished);
+            }
+            assert(sawRead && sawWrite);
+        }
+
+        std::filesystem::remove(storeA);
+        std::filesystem::remove(storeB);
     }
 
     std::cout << "All process instruction tests passed.\n";

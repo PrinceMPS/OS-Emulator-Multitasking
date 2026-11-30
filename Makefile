@@ -53,7 +53,7 @@ run: all
 	$(RUN_TARGET)
 
 test: test-report | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) tests/ProcessTests.cpp src/model/Process.cpp -o $(BUILD_DIR)/process-tests
+	$(CXX) $(CXXFLAGS) tests/ProcessTests.cpp src/model/Process.cpp src/model/MemoryManager.cpp -o $(BUILD_DIR)/process-tests
 	$(RUN_TEST)
 	$(CXX) $(CXXFLAGS) tests/MenuTests.cpp src/model/Model.cpp src/model/MemoryManager.cpp src/model/Process.cpp src/view/View.cpp src/view/AsciiArt.cpp src/view/ProcessReportView.cpp src/controller/Controller.cpp src/controller/commands/ScreenLsCommand.cpp src/controller/commands/ReportUtilCommand.cpp -o $(BUILD_DIR)/menu-tests
 	$(BUILD_DIR)/menu-tests
