@@ -48,7 +48,7 @@ std::vector<Instruction> generateProgram(const std::string& processName,
 
     for (std::size_t i = 0; i < count; ++i) {
         const auto value = static_cast<std::int64_t>(random() % 65536);
-        switch (random() % 6) {
+        switch (random() % 8) {
         case 0: program.push_back(Instruction::print("Hello world from " + processName + "!")); break;
         case 1: program.push_back(Instruction::declare("x", value)); break;
         case 2: program.push_back(Instruction::add("x", std::string("x"), value)); break;
