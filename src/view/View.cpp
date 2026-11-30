@@ -36,7 +36,7 @@ void View::showHelp() const {
         "  scheduler-start  start generating dummy processes\n"
         "  scheduler-stop   stop generating dummy processes\n"
         "  report-util      generate the CPU utilization report\n"
-        "  process-smi     show process and memory status\n"
+        "  process-smi      show process and memory status\n"
         "  vmstat           show virtual memory statistics\n"
         "  process-demo     run a visible process instruction demonstration\n"
         "  help             show this message\n"

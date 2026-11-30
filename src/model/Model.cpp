@@ -1,7 +1,6 @@
 #include "view/ProcessReportView.hpp"
 #include "view/MemoryView.hpp"
 #include "model/Model.hpp"
-#include "model/InstructionParser.hpp"
 
 #include <chrono>
 #include <fstream>
@@ -32,26 +31,18 @@ SystemSnapshot Model::getSnapshot() const {
     for (const auto& entry : processes_) {
         const auto& process = *entry->process;
         const auto& ts = entry->timestamp;
-        auto& target = (process.state() == Process::State::Finished ||
-                        process.state() == Process::State::Violated)
-            ? snap.finishedProcesses : snap.runningProcesses;
-        target.emplace_back(
-                process.name(),
-                ts,
-                process.state() == Process::State::Finished || process.state() == Process::State::Violated
-                    ? -1 : entry->core,
-                process.executedInstructions(),
-                entry->total
-            );
-        auto& item = target.back();
+        const bool terminated = process.state() == Process::State::Finished ||
+                                process.state() == Process::State::Violated;
+        auto& list = terminated ? snap.finishedProcesses : snap.runningProcesses;
+        list.emplace_back(process.name(), ts, terminated ? -1 : entry->core,
+                          process.executedInstructions(), entry->total);
+        auto& item = list.back();
         item.id = process.id();
         item.memoryUsage = entry->memorySize;
         if (process.state() == Process::State::Violated) item.status = "Violated";
         else if (process.state() == Process::State::Finished) item.status = "Finished";
-        else {
-            item.status = entry->core >= 0 ? "Running" :
-                process.state() == Process::State::Sleeping && process.wakeTick() > tick_ ? "Sleeping" : "Ready";
-        }
+        else item.status = entry->core >= 0 ? "Running" :
+            process.state() == Process::State::Sleeping && process.wakeTick() > tick_ ? "Sleeping" : "Ready";
     }
     return snap;
 }
@@ -254,7 +245,9 @@ std::string Model::vmstatReport() const {
 bool Model::canAttach(const std::string& name) const {
     std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& entry : processes_)
-        if (entry->process->name() == name) return entry->process->state() != Process::State::Finished;
+        if (entry->process->name() == name)
+            return entry->process->state() != Process::State::Finished &&
+                   entry->process->state() != Process::State::Violated;
     return false;
 }
 

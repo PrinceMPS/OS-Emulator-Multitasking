@@ -93,6 +93,15 @@ std::vector<Instruction> parseTop(const std::string& s, unsigned depth) {
     for(const auto& p:parts) out.push_back(parseOne(p,depth));
     return out;
 }
+std::size_t leafCount(const std::vector<Instruction>& program) {
+    std::size_t count = 0;
+    for (const auto& instruction : program) {
+        if (instruction.type == Instruction::Type::For) count += leafCount(instruction.body);
+        else ++count;
+        if (count > 50) return count;
+    }
+    return count;
+}
 }
 std::vector<Instruction> InstructionParser::parse(const std::string& source) {
     std::string normalized;
@@ -101,5 +110,7 @@ std::vector<Instruction> InstructionParser::parse(const std::string& source) {
         if (source[i]=='\\' && i+1<source.size() && source[i+1]=='"') { normalized.push_back('"'); ++i; }
         else normalized.push_back(source[i]);
     }
-    return parseTop(normalized,0);
+    auto program = parseTop(normalized,0);
+    if (leafCount(program) > 50) invalid();
+    return program;
 }
