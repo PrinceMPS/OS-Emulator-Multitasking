@@ -39,7 +39,8 @@ struct Instruction {
 // Seeded generation makes workloads reproducible. Count is executed leaf instructions,
 // including loop iterations; loop-control nodes do not consume execution ticks.
 std::vector<Instruction> generateProgram(const std::string& processName,
-                                         std::size_t count, std::uint32_t seed);
+                                         std::size_t count, std::uint32_t seed,
+                                         std::uint64_t memorySize = 64);
 
 class Process {
 public:
