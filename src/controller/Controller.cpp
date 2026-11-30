@@ -1,9 +1,22 @@
 #include "controller/Controller.hpp"
 #include "model/Process.hpp"
+#include "model/InstructionParser.hpp"
 
 #include <sstream>
+#include <limits>
+#include <cstdint>
+#include <utility>
 #include "controller/commands/ScreenLsCommand.hpp"
 #include "controller/commands/ReportUtilCommand.hpp"
+
+namespace {
+bool parseMemorySize(const std::string& s, std::uint64_t& value) {
+    if (s.empty() || s.find_first_not_of("0123456789") != std::string::npos) return false;
+    try { std::size_t used=0; value=std::stoull(s,&used); }
+    catch (...) { return false; }
+    return (value >= 64 && value <= 65536 && (value & (value-1)) == 0);
+}
+}
 
 Controller::Controller(Model& model, View& view)
     : model_(model),
@@ -33,6 +46,32 @@ bool Controller::handleCommand(const std::string& line) {
     }
 
     const std::string& command = tokens[0];
+
+    if (tokens.size() >= 2 && tokens[0] == "screen" && tokens[1] == "-c") {
+        if (!model_.initialized()) { view_.showMessage("Run initialize first. Only initialize and exit are available."); return true; }
+        const auto quote = line.find('"');
+        if (quote == std::string::npos) { view_.showMessage("invalid command"); return true; }
+        std::istringstream head(line.substr(0, quote));
+        std::string screen, flag, name, mem, extra;
+        if (!(head >> screen >> flag >> name >> mem) || (head >> extra)) { view_.showMessage("invalid command"); return true; }
+        std::uint64_t memorySize;
+        if (!parseMemorySize(mem, memorySize)) { view_.showMessage("invalid memory allocation"); return true; }
+        bool escaped=false; std::size_t close=std::string::npos;
+        for (std::size_t i=quote+1;i<line.size();++i) {
+            if (line[i]=='"' && !escaped) { close=i; break; }
+            if (line[i]=='\\' && !escaped) escaped=true; else escaped=false;
+        }
+        if (close==std::string::npos) { view_.showMessage("invalid command"); return true; }
+        const auto trailing=line.find_first_not_of(" \t\r\n",close+1);
+        if (trailing!=std::string::npos) { view_.showMessage("invalid command"); return true; }
+        std::vector<Instruction> program;
+        try { program=InstructionParser::parse(line.substr(quote+1,close-quote-1)); }
+        catch (...) { view_.showMessage("invalid command"); return true; }
+        std::string message;
+        model_.createProcessWithInstructions(name,memorySize,std::move(program),message);
+        view_.showMessage(message);
+        return true;
+    }
 
     if (!attached_.empty()) {
         if (command == "exit" && tokens.size() == 1) {
@@ -72,13 +111,18 @@ bool Controller::handleCommand(const std::string& line) {
     if (command == "screen") {
         if (tokens.size() == 2 && tokens[1] == "-ls") {
             return screenLsCommand_.execute(tokens);
-        } else if (tokens.size() == 3 && (tokens[1] == "-s" || tokens[1] == "-r")) {
+        } else if (tokens.size() == 4 && tokens[1] == "-s") {
+            const auto& name=tokens[2]; std::uint64_t memorySize;
+            if (!parseMemorySize(tokens[3],memorySize)) { view_.showMessage("invalid memory allocation"); return true; }
+            std::string message;
+            if (!model_.createProcess(name,memorySize,message)) { view_.showMessage(message); return true; }
+            attached_=name; view_.clearScreen(); view_.showMessage(model_.processInfo(name));
+            view_.showMessage("Type process-smi for updated details and logs; exit to return to the main menu.");
+        } else if (tokens.size() == 3 && tokens[1] == "-r") {
             const auto& name = tokens[2];
-            if (tokens[1] == "-s") {
-                std::string message;
-                if (!model_.createProcess(name, message)) { view_.showMessage(message); return true; }
-            } else if (!model_.canAttach(name)) {
-                view_.showMessage("Process " + name + " not found.");
+            if (!model_.canAttach(name)) {
+                auto vio=model_.getViolation(name);
+                view_.showMessage(vio.violated ? "Process " + name + " shut down due to memory access violation error that occurred at " + vio.timestamp + ". " + vio.hexAddress + " invalid." : "Process " + name + " not found.");
                 return true;
             }
             attached_ = name;
@@ -86,9 +130,18 @@ bool Controller::handleCommand(const std::string& line) {
             view_.showMessage(model_.processInfo(name));
             view_.showMessage("Type process-smi for updated details and logs; exit to return to the main menu.");
         } else {
-            view_.showMessage("Usage: screen -s <process name> | screen -r <process name> | screen -ls");
+            view_.showMessage("Usage: screen -s <name> <mem> | screen -c <name> <mem> \"<instructions>\" | screen -r <name> | screen -ls");
         }
         return true;
+    }
+
+    if (command == "process-smi") {
+        if (tokens.size()!=1) { view_.showMessage("Usage: process-smi"); return true; }
+        view_.showMessage(model_.processSmiReport()); return true;
+    }
+    if (command == "vmstat") {
+        if (tokens.size()!=1) { view_.showMessage("Usage: vmstat"); return true; }
+        view_.showMessage(model_.vmstatReport()); return true;
     }
 
     if (command == "scheduler-start") {
