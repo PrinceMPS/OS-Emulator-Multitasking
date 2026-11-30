@@ -29,12 +29,15 @@ void View::showHelp() const {
     std::cout <<
         "Commands:\n"
         "  initialize       initialize the processor configuration\n"
-        "  screen -s <name> create and attach to a process\n"
+        "  screen -s <name> <memory> create and attach to a process\n"
+        "  screen -c <name> <memory> \"<instructions>\" create a custom process\n"
         "  screen -r <name> reattach to an unfinished process\n"
         "  screen -ls       list processes and CPU utilization\n"
         "  scheduler-start  start generating dummy processes\n"
         "  scheduler-stop   stop generating dummy processes\n"
         "  report-util      generate the CPU utilization report\n"
+        "  process-smi      show process and memory status\n"
+        "  vmstat           show virtual memory statistics\n"
         "  process-demo     run a visible process instruction demonstration\n"
         "  help             show this message\n"
         "  exit             quit the program\n";

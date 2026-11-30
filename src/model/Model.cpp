@@ -1,4 +1,5 @@
 #include "view/ProcessReportView.hpp"
+#include "view/MemoryView.hpp"
 #include "model/Model.hpp"
 
 #include <chrono>
@@ -18,31 +19,30 @@ SystemSnapshot Model::getSnapshot() const {
     snap.coresUsed = used;
     snap.coresAvailable = static_cast<uint32_t>(cores_.size() - used);
     snap.cpuUtilization = cores_.empty() ? 0 : static_cast<uint32_t>((100.0 * used) / cores_.size());
+    snap.totalMemory = memoryManager_.totalMemory();
+    snap.usedMemory = memoryManager_.usedMemory();
+    snap.freeMemory = memoryManager_.freeMemory();
+    snap.pagesPagedIn = memoryManager_.pagesPagedIn();
+    snap.pagesPagedOut = memoryManager_.pagesPagedOut();
+    snap.idleTicks = idleTicks_;
+    snap.activeTicks = activeTicks_;
+    snap.totalTicks = idleTicks_ + activeTicks_;
 
     for (const auto& entry : processes_) {
         const auto& process = *entry->process;
         const auto& ts = entry->timestamp;
-        if (process.state() == Process::State::Finished) {
-            snap.finishedProcesses.emplace_back(
-                process.name(),
-                ts,
-                -1,
-                process.executedInstructions(),
-                entry->total
-            );
-        } else {
-            snap.runningProcesses.emplace_back(
-                process.name(),
-                ts,
-                entry->core,
-                process.executedInstructions(),
-                entry->total
-            );
-        }
-        if (process.state() != Process::State::Finished) {
-            snap.runningProcesses.back().status = entry->core >= 0 ? "Running" :
-                process.state() == Process::State::Sleeping && process.wakeTick() > tick_ ? "Sleeping" : "Ready";
-        }
+        const bool terminated = process.state() == Process::State::Finished ||
+                                process.state() == Process::State::Violated;
+        auto& list = terminated ? snap.finishedProcesses : snap.runningProcesses;
+        list.emplace_back(process.name(), ts, terminated ? -1 : entry->core,
+                          process.executedInstructions(), entry->total);
+        auto& item = list.back();
+        item.id = process.id();
+        item.memoryUsage = entry->memorySize;
+        if (process.state() == Process::State::Violated) item.status = "Violated";
+        else if (process.state() == Process::State::Finished) item.status = "Finished";
+        else item.status = entry->core >= 0 ? "Running" :
+            process.state() == Process::State::Sleeping && process.wakeTick() > tick_ ? "Sleeping" : "Ready";
     }
     return snap;
 }
@@ -208,21 +208,48 @@ bool Model::tryCreate(const std::string& name, std::uint64_t memorySize, std::st
     return true;
 }
 
-// #1 contract stubs below; Members C / D implement in #10 / #11 / #12.
-bool Model::createProcessWithInstructions(const std::string&, std::uint64_t,
-                                          std::vector<Instruction>, std::string& message) {
-    message = "screen -c is not implemented yet.";
-    return false;
+bool Model::createProcessWithInstructions(const std::string& name, std::uint64_t memorySize,
+                                          std::vector<Instruction> program, std::string& message) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!initialized_) { message = "Run initialize first."; return false; }
+    if (name.empty()) { message = "Process name cannot be empty."; return false; }
+    for (const auto& entry : processes_)
+        if (entry->process->name() == name) { message = "Process " + name + " already exists."; return false; }
+    try {
+        const auto total = instructionCount(program);
+        auto entry = std::make_unique<Entry>();
+        entry->process = std::make_unique<Process>(nextId_, name, std::move(program), memorySize, &memoryManager_);
+        entry->total = total; entry->memorySize = memorySize; entry->delay = config_.delay;
+        entry->timestamp = currentTimestamp();
+        processes_.push_back(std::move(entry));
+        try { memoryManager_.registerProcess(nextId_, memorySize); enqueue(processes_.back().get()); }
+        catch (...) { memoryManager_.releaseProcess(nextId_); processes_.pop_back(); throw; }
+        ++nextId_; message = "Created process " + name + "."; return true;
+    } catch (const std::exception& error) { message = std::string("Cannot create process: ") + error.what(); return false; }
 }
 
-ViolationInfo Model::getViolation(const std::string&) const { return {}; }
-std::string Model::processSmiReport() const { return "process-smi is not implemented yet."; }
-std::string Model::vmstatReport() const { return "vmstat is not implemented yet."; }
+ViolationInfo Model::getViolation(const std::string& name) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& entry : processes_) {
+        const auto& process=*entry->process;
+        if (process.name()==name && process.state()==Process::State::Violated)
+            return {true,process.violationTimestamp(),process.violationAddress()};
+    }
+    return {};
+}
+std::string Model::processSmiReport() const {
+    return MemoryView::renderProcessSmi(getSnapshot());
+}
+std::string Model::vmstatReport() const {
+    return MemoryView::renderVmstat(getSnapshot());
+}
 
 bool Model::canAttach(const std::string& name) const {
     std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& entry : processes_)
-        if (entry->process->name() == name) return entry->process->state() != Process::State::Finished;
+        if (entry->process->name() == name)
+            return entry->process->state() != Process::State::Finished &&
+                   entry->process->state() != Process::State::Violated;
     return false;
 }
 
