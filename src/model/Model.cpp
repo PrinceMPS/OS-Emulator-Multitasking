@@ -153,9 +153,11 @@ void Model::create(const std::string& name, std::uint64_t memorySize) {
         config_.minInstructions, config_.maxInstructions)(random);
     auto program = generateProgram(name, static_cast<std::size_t>(count), random(), memorySize);
     const auto total = instructionCount(program);
+    // Unit tests may mark a model initialized without configuring a memory manager.
+    MemoryManager* memory = memoryManager_.isInitialized() ? &memoryManager_ : nullptr;
     auto entry = std::make_unique<Entry>();
     entry->process = std::make_unique<Process>(nextId_, name, std::move(program),
-                                               memorySize, &memoryManager_);
+                                               memorySize, memory);
     entry->total = total;
     entry->memorySize = memorySize;
     entry->delay = config_.delay;

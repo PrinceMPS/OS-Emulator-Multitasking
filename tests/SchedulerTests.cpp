@@ -27,6 +27,7 @@ struct ModelTestAccess {
     static void tick(Model& m) { m.advance(); }
     static std::uint64_t count(Model& m, unsigned i) { return m.processes_.at(i)->process->executedInstructions(); }
     static bool finished(Model& m, unsigned i) { return m.processes_.at(i)->process->state() == Process::State::Finished; }
+    static Process::State state(Model& m, unsigned i) { return m.processes_.at(i)->process->state(); }
     static std::size_t size(Model& m) { return m.processes_.size(); }
     static int core(Model& m, unsigned i) { return m.processes_.at(i)->core; }
 };
@@ -95,6 +96,19 @@ int main() {
         auto snap=m.getSnapshot();
         for(const auto& p:snap.runningProcesses) assert(p.totalInstructions==7);
         for(const auto& p:snap.finishedProcesses) assert(p.totalInstructions==7);
+
+        // Generated processes must complete without memory-access violations,
+        // including when ModelTestAccess skips memory-manager initialization.
+        for(unsigned tick=0;tick<100000;++tick) {
+            bool allFinished = true;
+            for(unsigned i=0;i<A::size(m);++i) {
+                assert(A::state(m,i) != Process::State::Violated);
+                allFinished = allFinished && A::finished(m,i);
+            }
+            if (allFinished) break;
+            A::tick(m);
+        }
+        for(unsigned i=0;i<A::size(m);++i) assert(A::finished(m,i));
     }
     for(unsigned n=0;n<=30;++n) for(unsigned seed=0;seed<20;++seed) {
         Process p(1,"bounds",generateProgram("bounds",n,seed));
