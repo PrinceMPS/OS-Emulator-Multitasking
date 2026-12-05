@@ -1,5 +1,5 @@
 CXX := g++
-CXXFLAGS := -std=c++17 -Wall -Wextra -g -pthread -Isrc -MMD -MP
+CXXFLAGS := -std=c++17 -Wall -Wextra -O2 -g -pthread -Isrc -MMD -MP
 SRC_DIR := src
 BUILD_DIR := build
 TARGET := $(BUILD_DIR)/mo3
@@ -52,18 +52,26 @@ $(BUILD_DIR):
 run: all
 	$(RUN_TARGET)
 
+# Sources shared by the test executables (everything except main.cpp).
+MODEL_SRCS := src/model/Model.cpp src/model/MemoryManager.cpp src/model/Process.cpp \
+              src/model/InstructionParser.cpp src/view/ProcessReportView.cpp src/view/MemoryView.cpp
+CMD_SRCS := src/controller/commands/ScreenLsCommand.cpp src/controller/commands/ReportUtilCommand.cpp
+CLI_SRCS := $(MODEL_SRCS) $(CMD_SRCS) src/controller/Controller.cpp src/view/View.cpp src/view/AsciiArt.cpp
+
 test: test-report | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) tests/ProcessTests.cpp src/model/Process.cpp src/model/MemoryManager.cpp -o $(BUILD_DIR)/process-tests
 	$(RUN_TEST)
-	$(CXX) $(CXXFLAGS) tests/MenuTests.cpp src/model/Model.cpp src/model/MemoryManager.cpp src/model/Process.cpp src/view/View.cpp src/view/AsciiArt.cpp src/view/ProcessReportView.cpp src/controller/Controller.cpp src/controller/commands/ScreenLsCommand.cpp src/controller/commands/ReportUtilCommand.cpp -o $(BUILD_DIR)/menu-tests
+	$(CXX) $(CXXFLAGS) tests/ParserTests.cpp src/model/InstructionParser.cpp src/model/Process.cpp src/model/MemoryManager.cpp -o $(BUILD_DIR)/parser-tests
+	$(BUILD_DIR)/parser-tests
+	$(CXX) $(CXXFLAGS) tests/MenuTests.cpp $(CLI_SRCS) -o $(BUILD_DIR)/menu-tests
 	$(BUILD_DIR)/menu-tests
-	$(CXX) $(CXXFLAGS) tests/SchedulerTests.cpp src/model/Model.cpp src/model/MemoryManager.cpp src/model/Process.cpp src/view/ProcessReportView.cpp -o $(BUILD_DIR)/scheduler-tests
+	$(CXX) $(CXXFLAGS) tests/SchedulerTests.cpp $(MODEL_SRCS) -o $(BUILD_DIR)/scheduler-tests
 	$(BUILD_DIR)/scheduler-tests
-	$(CXX) $(CXXFLAGS) tests/MemoryTests.cpp src/model/Model.cpp src/model/MemoryManager.cpp src/model/Process.cpp src/view/ProcessReportView.cpp -o $(BUILD_DIR)/memory-tests
+	$(CXX) $(CXXFLAGS) tests/MemoryTests.cpp $(MODEL_SRCS) -o $(BUILD_DIR)/memory-tests
 	$(BUILD_DIR)/memory-tests
 
 test-report: | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) tests/SnapshotTests.cpp src/model/Model.cpp src/model/MemoryManager.cpp src/model/Process.cpp src/view/ProcessReportView.cpp src/controller/commands/ScreenLsCommand.cpp src/controller/commands/ReportUtilCommand.cpp -o $(BUILD_DIR)/snapshot-tests
+	$(CXX) $(CXXFLAGS) tests/SnapshotTests.cpp $(MODEL_SRCS) $(CMD_SRCS) -o $(BUILD_DIR)/snapshot-tests
 	$(BUILD_DIR)/snapshot-tests
 
 clean:

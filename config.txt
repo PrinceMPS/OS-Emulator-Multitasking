@@ -5,3 +5,7 @@ batch-process-freq 1
 min-ins 5
 max-ins 10
 delays-per-exec 0
+max-overall-mem 16384
+mem-per-frame 256
+min-mem-per-proc 256
+max-mem-per-proc 1024

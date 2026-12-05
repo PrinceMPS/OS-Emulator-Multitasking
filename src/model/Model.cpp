@@ -2,6 +2,7 @@
 #include "view/MemoryView.hpp"
 #include "model/Model.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <iomanip>
@@ -39,6 +40,7 @@ SystemSnapshot Model::getSnapshot() const {
         auto& item = list.back();
         item.id = process.id();
         item.memoryUsage = entry->memorySize;
+        item.residentMemory = terminated ? 0 : memoryManager_.residentMemory(process.id());
         if (process.state() == Process::State::Violated) item.status = "Violated";
         else if (process.state() == Process::State::Finished) item.status = "Finished";
         else item.status = entry->core >= 0 ? "Running" :
@@ -75,8 +77,9 @@ Configuration readConfig(const std::string& path) {
             throw std::runtime_error("Invalid or duplicate configuration: " + key);
     }
     const std::vector<std::string> keys = {"num-cpu", "scheduler", "quantum-cycles",
-        "batch-process-freq", "min-ins", "max-ins", "delays-per-exec"};
-    if (values.size() != keys.size()) throw std::runtime_error("Expected seven configuration settings");
+        "batch-process-freq", "min-ins", "max-ins", "delays-per-exec",
+        "max-overall-mem", "mem-per-frame", "min-mem-per-proc", "max-mem-per-proc"};
+    if (values.size() != keys.size()) throw std::runtime_error("Expected eleven configuration settings");
     for (const auto& key : keys)
         if (!values.count(key)) throw std::runtime_error("Missing configuration: " + key);
     auto number = [&](const std::string& key, std::uint64_t low, std::uint64_t high) {
@@ -102,6 +105,20 @@ Configuration readConfig(const std::string& path) {
     result.delay = number("delays-per-exec", 0, maximum);
     if (result.minInstructions > result.maxInstructions)
         throw std::runtime_error("min-ins must not exceed max-ins");
+    // MO2: every memory setting is a power of two in [2^6, 2^16] bytes.
+    auto memory = [&](const std::string& key) {
+        const auto value = number(key, 64, 65536);
+        if (value & (value - 1)) throw std::runtime_error(key + " must be a power of two");
+        return value;
+    };
+    result.maxOverallMem = memory("max-overall-mem");
+    result.memPerFrame = memory("mem-per-frame");
+    result.minMemPerProc = memory("min-mem-per-proc");
+    result.maxMemPerProc = memory("max-mem-per-proc");
+    if (result.memPerFrame > result.maxOverallMem)
+        throw std::runtime_error("mem-per-frame must not exceed max-overall-mem");
+    if (result.minMemPerProc > result.maxMemPerProc)
+        throw std::runtime_error("min-mem-per-proc must not exceed max-mem-per-proc");
     return result;
 }
 
@@ -118,6 +135,7 @@ Model::~Model() {
     { std::lock_guard<std::mutex> lock(mutex_); stopping_ = true; }
     changed_.notify_all();
     if (worker_.joinable()) worker_.join();
+    memoryManager_.flushBackingStore(true); // Leave the final state on disk.
 }
 
 bool Model::initialize(const std::string& path, std::string& message) {
@@ -126,6 +144,8 @@ bool Model::initialize(const std::string& path, std::string& message) {
     try {
         config_ = readConfig(path);
         memoryManager_.initialize(config_.maxOverallMem, config_.memPerFrame);
+        // Rewrite the backing-store file at most every 100 ms instead of on every fault.
+        memoryManager_.setFlushInterval(std::chrono::milliseconds(100));
         cores_.resize(config_.cpus);
         worker_ = std::thread(&Model::run, this);
         initialized_ = true;
@@ -164,7 +184,7 @@ void Model::create(const std::string& name, std::uint64_t memorySize) {
     entry->timestamp = currentTimestamp();
     processes_.push_back(std::move(entry));
     memoryManager_.registerProcess(nextId_, memorySize);
-    try { enqueue(processes_.back().get()); }
+    try { enqueue(processes_.back().get()); names_.insert(name); }
     catch (...) { memoryManager_.releaseProcess(nextId_); processes_.pop_back(); throw; }
     ++nextId_;
 }
@@ -200,8 +220,7 @@ bool Model::createProcess(const std::string& name, std::uint64_t memorySize, std
 bool Model::tryCreate(const std::string& name, std::uint64_t memorySize, std::string& message) {
     if (!initialized_) { message = "Run initialize first."; return false; }
     if (name.empty()) { message = "Process name cannot be empty."; return false; }
-    for (const auto& entry : processes_)
-        if (entry->process->name() == name) { message = "Process " + name + " already exists."; return false; }
+    if (names_.count(name)) { message = "Process " + name + " already exists."; return false; }
     try { create(name, memorySize); }
     catch (const std::exception& error) { message = std::string("Cannot create process: ") + error.what(); return false; }
     message = "Created process " + name + ".";
@@ -213,8 +232,7 @@ bool Model::createProcessWithInstructions(const std::string& name, std::uint64_t
     std::lock_guard<std::mutex> lock(mutex_);
     if (!initialized_) { message = "Run initialize first."; return false; }
     if (name.empty()) { message = "Process name cannot be empty."; return false; }
-    for (const auto& entry : processes_)
-        if (entry->process->name() == name) { message = "Process " + name + " already exists."; return false; }
+    if (names_.count(name)) { message = "Process " + name + " already exists."; return false; }
     try {
         const auto total = instructionCount(program);
         auto entry = std::make_unique<Entry>();
@@ -222,7 +240,7 @@ bool Model::createProcessWithInstructions(const std::string& name, std::uint64_t
         entry->total = total; entry->memorySize = memorySize; entry->delay = config_.delay;
         entry->timestamp = currentTimestamp();
         processes_.push_back(std::move(entry));
-        try { memoryManager_.registerProcess(nextId_, memorySize); enqueue(processes_.back().get()); }
+        try { memoryManager_.registerProcess(nextId_, memorySize); enqueue(processes_.back().get()); names_.insert(name); }
         catch (...) { memoryManager_.releaseProcess(nextId_); processes_.pop_back(); throw; }
         ++nextId_; message = "Created process " + name + "."; return true;
     } catch (const std::exception& error) { message = std::string("Cannot create process: ") + error.what(); return false; }
@@ -263,6 +281,9 @@ std::string Model::processInfo(const std::string& name) const {
         for (const auto& log : entry->formattedLogs) out << log << '\n';
         out << '\n';
         if (process.state() == Process::State::Finished) out << "Finished!\n";
+        else if (process.state() == Process::State::Violated)
+            out << "Process " << name << " shut down due to memory access violation error that occurred at "
+                << process.violationTimestamp() << ". " << process.violationAddress() << " invalid.\n";
         else out << "Current instruction line: " << process.executedInstructions()
                  << "\nLines of code: " << entry->total << '\n';
         return out.str();
@@ -295,20 +316,24 @@ void Model::advance() {
     ++tick_;
     if (generating_ && tick_ >= nextBatch_) {
         std::string name;
-        bool exists;
         auto suffix = nextId_;
-        do {
-            name = "p" + std::to_string(suffix++);
-            exists = false;
-            for (const auto& entry : processes_) if (entry->process->name() == name) exists = true;
-        } while (exists);
+        do name = "p" + std::to_string(suffix++); while (names_.count(name));
         try { create(name, rollMemorySize()); } catch (const std::exception&) { generating_ = false; }
         nextBatch_ = tick_ + config_.batchFrequency;
     }
-    for (const auto& entry : processes_) {
-        if (entry->process->state() == Process::State::Sleeping && entry->process->wakeTick() <= tick_ &&
-            !entry->queued && entry->core < 0) enqueue(entry.get());
+    // Wake sleepers whose time has come, queued in creation (ID) order.
+    std::vector<Entry*> woken;
+    for (auto it = sleeping_.begin(); it != sleeping_.end();) {
+        Entry* entry = *it;
+        if (entry->process->state() != Process::State::Sleeping) { it = sleeping_.erase(it); continue; }
+        if (entry->process->wakeTick() <= tick_ && !entry->queued && entry->core < 0) {
+            woken.push_back(entry);
+            it = sleeping_.erase(it);
+        } else ++it;
     }
+    std::sort(woken.begin(), woken.end(),
+              [](const Entry* a, const Entry* b) { return a->process->id() < b->process->id(); });
+    for (auto* entry : woken) enqueue(entry);
     for (std::size_t index = 0; index < cores_.size(); ++index) {
         auto& core = cores_[index];
         if (!core.entry && !ready_.empty()) {
@@ -341,10 +366,12 @@ void Model::advance() {
             memoryManager_.releaseProcess(core.entry->process->id());
             core.entry->core = -1; core.entry = nullptr;
         } else if (executed && state == Process::State::Sleeping) {
+            sleeping_.push_back(core.entry);
             core.entry->core = -1; core.entry = nullptr;
         } else if (config_.scheduler == "rr" && core.slice >= config_.quantum) {
             enqueue(core.entry);
             core.entry->core = -1; core.entry = nullptr;
         }
     }
+    memoryManager_.flushBackingStore(); // Writes pending changes once the interval has passed.
 }

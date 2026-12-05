@@ -52,36 +52,84 @@ std::vector<std::string> words(const std::string& s) {
     while (in >> w) v.push_back(w);
     return v;
 }
+// A uint16 literal: digits only; values above 65535 clamp to 65535, as uint16 values do.
+std::int64_t literal(const std::string& s) {
+    if (s.empty() || s.find_first_not_of("0123456789") != std::string::npos) invalid();
+    const auto digits = s.find_first_not_of('0');
+    if (digits == std::string::npos) return 0;
+    if (s.size() - digits > 5) return 65535;
+    return std::min<std::int64_t>(std::stoll(s.substr(digits)), 65535);
+}
+// A variable name is one non-empty token without whitespace or syntax characters.
+bool isName(const std::string& s) {
+    return !s.empty() && s.find_first_of(" \t\r\n,;()[]\"+") == std::string::npos &&
+           !std::all_of(s.begin(), s.end(), [](unsigned char c){ return std::isdigit(c); });
+}
 Operand operand(const std::string& s) {
     if (s.empty()) invalid();
     if (std::all_of(s.begin(), s.end(), [](unsigned char c){return std::isdigit(c);}))
-        return static_cast<std::int64_t>(number(s, 65535));
-    if (s.find_first_of(" \t,()[]") != std::string::npos) invalid();
+        return literal(s);
+    if (!isName(s)) invalid();
     return s;
 }
 std::vector<Instruction> parseTop(const std::string&, unsigned);
+// Index of the ']' matching the '[' at `open`, skipping quoted text.
+std::size_t matchBracket(const std::string& s, std::size_t open) {
+    unsigned level = 0; bool quoted = false, esc = false;
+    for (std::size_t i = open; i < s.size(); ++i) {
+        const char c = s[i];
+        if (quoted) {
+            if (c == '"' && !esc) quoted = false;
+            esc = (c == '\\' && !esc);
+        } else if (c == '"') quoted = true;
+        else if (c == '[') ++level;
+        else if (c == ']' && --level == 0) return i;
+    }
+    invalid();
+}
+// If `s` is `<keyword>(<args>)`, optionally with spaces before '(', returns the trimmed args.
+bool call(const std::string& s, const std::string& keyword, std::string& args) {
+    if (s.compare(0, keyword.size(), keyword) != 0) return false;
+    const auto open = s.find_first_not_of(" \t", keyword.size());
+    if (open == std::string::npos || s[open] != '(') return false;
+    if (s.back() != ')') invalid();
+    args = trim(s.substr(open + 1, s.size() - open - 2));
+    return true;
+}
 Instruction parseOne(const std::string& raw, unsigned depth) {
     auto s = trim(raw);
-    if (s.rfind("FOR([",0)==0) {
-        if (depth >= 3 || s.size()<8 || s.substr(s.size()-2)!="])") invalid();
-        auto inside=s.substr(5,s.size()-7); unsigned level=0; bool q=false, esc=false; std::size_t comma=std::string::npos;
-        for(std::size_t i=0;i<inside.size();++i){char c=inside[i]; if(q){if(c=='"'&&!esc)q=false;if(c=='\\'&&!esc)esc=true;else esc=false;}else if(c=='"')q=true;else if(c=='[')++level;else if(c==']'){if(!level)invalid();--level;}else if(c==','&&!level){comma=i;break;}}
-        if(comma==std::string::npos) invalid();
-        auto body=parseTop(inside.substr(0,comma),depth+1);
-        auto reps=number(trim(inside.substr(comma+1)),std::numeric_limits<std::uint32_t>::max());
-        return Instruction::loop(std::move(body),static_cast<std::uint32_t>(reps));
+    std::string args;
+    // FOR([<instructions>], <repeats>), nested at most three levels deep.
+    if (call(s, "FOR", args)) {
+        if (depth >= 3 || args.empty() || args[0] != '[') invalid();
+        const auto close = matchBracket(args, 0);
+        auto rest = trim(args.substr(close + 1));
+        if (rest.empty() || rest[0] != ',') invalid();
+        auto body = parseTop(args.substr(1, close - 1), depth + 1);
+        auto reps = number(trim(rest.substr(1)), std::numeric_limits<std::uint32_t>::max());
+        return Instruction::loop(std::move(body), static_cast<std::uint32_t>(reps));
     }
-    if (s.rfind("PRINT(\"",0)==0 && s.back()==')') {
-        std::string content=s.substr(7,s.size()-8), text; std::size_t close=std::string::npos; bool esc=false;
-        for(std::size_t i=0;i<content.size();++i){ if(content[i]=='"'&&!esc){close=i;break;} if(content[i]=='\\'&&!esc)esc=true;else esc=false; }
-        if(close==std::string::npos) invalid();
-        auto msg=content.substr(0,close); for(std::size_t i=0;i<msg.size();++i){if(msg[i]=='\\'&&i+1<msg.size()&&msg[i+1]=='"')continue;text+=msg[i];}
-        auto rest=trim(content.substr(close+1)); if(rest.empty())return Instruction::print(msg);
-        if(rest[0]!='+'||trim(rest.substr(1)).empty())invalid();
-        return Instruction::print(msg,trim(rest.substr(1)));
+    // PRINT("<text>") or PRINT("<text>" + <variable>).
+    if (call(s, "PRINT", args)) {
+        if (args.size() < 2 || args[0] != '"') invalid();
+        std::size_t close = std::string::npos; bool esc = false;
+        for (std::size_t i = 1; i < args.size(); ++i) {
+            if (args[i] == '"' && !esc) { close = i; break; }
+            esc = (args[i] == '\\' && !esc);
+        }
+        if (close == std::string::npos) invalid();
+        auto message = args.substr(1, close - 1);
+        auto rest = trim(args.substr(close + 1));
+        if (rest.empty()) return Instruction::print(message);
+        if (rest[0] != '+') invalid();
+        auto variable = trim(rest.substr(1));
+        if (!isName(variable)) invalid();
+        return Instruction::print(message, variable);
     }
     auto v=words(s); if(v.empty())invalid();
-    if(v[0]=="DECLARE"&&v.size()==3)return Instruction::declare(v[1],number(v[2],65535));
+    const bool namesTarget=v[0]=="DECLARE"||v[0]=="ADD"||v[0]=="SUBTRACT"||v[0]=="READ";
+    if(namesTarget&&(v.size()<2||!isName(v[1])))invalid();
+    if(v[0]=="DECLARE"&&v.size()==3)return Instruction::declare(v[1],literal(v[2]));
     if((v[0]=="ADD"||v[0]=="SUBTRACT")&&v.size()==4)return v[0]=="ADD"?Instruction::add(v[1],operand(v[2]),operand(v[3])):Instruction::subtract(v[1],operand(v[2]),operand(v[3]));
     if(v[0]=="SLEEP"&&v.size()==2)return Instruction::sleep(static_cast<unsigned>(number(v[1],255)));
     if(v[0]=="READ"&&v.size()==3)return Instruction::read(v[1],hex(v[2]));

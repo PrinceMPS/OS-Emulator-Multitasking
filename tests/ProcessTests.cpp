@@ -197,7 +197,7 @@ int main() {
 
         // Generated programs include in-bounds READ/WRITE instructions.
         {
-            bool sawRead = false, sawWrite = false;
+            bool sawRead = false, sawWrite = false, sawUnaligned = false;
             for (unsigned seed = 0; seed < 50; ++seed) {
                 const auto program = generateProgram("generated-memory", 50, seed, 64);
                 for (const auto& instruction : program) {
@@ -206,7 +206,8 @@ int main() {
                     sawRead = sawRead || instruction.type == I::Type::Read;
                     sawWrite = sawWrite || instruction.type == I::Type::Write;
                     const auto address = std::get<std::int64_t>(instruction.left);
-                    assert(address >= 0 && address <= 62 && address % 2 == 0);
+                    assert(address >= 0 && address <= 62);
+                    sawUnaligned = sawUnaligned || address % 2 == 1;
                 }
 
                 Process generated(100 + seed, "generated-memory", program, 64);
@@ -216,7 +217,7 @@ int main() {
                 }
                 assert(generated.state() == Process::State::Finished);
             }
-            assert(sawRead && sawWrite);
+            assert(sawRead && sawWrite && sawUnaligned);
         }
 
         std::filesystem::remove(storeA);

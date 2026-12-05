@@ -12,12 +12,16 @@ std::string MemoryView::renderProcessSmi(const SystemSnapshot& snapshot) {
         << "CPU-Util: " << snapshot.cpuUtilization << "%\n"
         << "Memory Usage: " << snapshot.usedMemory << " / " << snapshot.totalMemory << "\n"
         << "Memory Util: " << std::fixed << std::setprecision(2) << utilization << "%\n"
-        << "Running processes:\n"
+        << "Processes in memory:\n"
         << std::left << std::setw(8) << "PID" << std::setw(20) << "Process"
-        << std::right << "Memory Usage\n";
+        << std::setw(16) << "Memory Usage" << "Allocated\n";
+    // Like nvidia-smi, list what each process occupies now: its resident pages.
+    // These rows add up to the Memory Usage line above.
     for (const auto& process : snapshot.runningProcesses) {
+        if (process.residentMemory == 0) continue;
         out << std::left << std::setw(8) << process.id << std::setw(20) << process.name
-            << std::right << process.memoryUsage << " bytes\n";
+            << std::setw(16) << (std::to_string(process.residentMemory) + " bytes")
+            << process.memoryUsage << " bytes\n";
     }
     return out.str();
 }

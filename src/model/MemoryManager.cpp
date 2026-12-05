@@ -18,6 +18,8 @@ void MemoryManager::initialize(std::uint64_t totalMemory, std::uint64_t frameSiz
     backingStore_.clear();
     pagesIn_ = pagesOut_ = 0;
     syncBackingStoreFile(); // Start each session with an empty, inspectable store.
+    storeDirty_ = false;
+    lastFlush_ = std::chrono::steady_clock::now();
 }
 
 bool MemoryManager::isInitialized() const { return frameSize_ != 0; }
@@ -48,7 +50,7 @@ void MemoryManager::releaseProcess(std::uint64_t processId) {
         it = backingStore_.erase(it);
         storeChanged = true;
     }
-    if (storeChanged) syncBackingStoreFile();
+    if (storeChanged) backingStoreChanged();
 }
 
 int MemoryManager::findFreeFrame() const {
@@ -68,7 +70,7 @@ int MemoryManager::evictPage() {
     ++pagesOut_;
     pageTables_[victim.processId][victim.pageNumber] = PageTableEntry{};
     frameTable_[static_cast<std::size_t>(frame)] = FrameInfo{};
-    syncBackingStoreFile();
+    backingStoreChanged();
     return frame;
 }
 
@@ -87,7 +89,7 @@ bool MemoryManager::ensurePageLoaded(std::uint64_t processId, std::uint32_t page
     if (stored != backingStore_.end()) {
         std::copy(stored->second.begin(), stored->second.end(), physicalMemory_.begin() + offset);
         backingStore_.erase(stored); // The resident copy is now authoritative.
-        syncBackingStoreFile();
+        backingStoreChanged();
     } else {
         std::fill_n(physicalMemory_.begin() + offset, frameSize_, std::uint8_t{0});
     }
@@ -142,6 +144,37 @@ std::uint64_t MemoryManager::freeMemory() const { return totalMemory_ - usedMemo
 std::uint64_t MemoryManager::frameSize() const { return frameSize_; }
 std::uint64_t MemoryManager::pagesPagedIn() const { return pagesIn_; }
 std::uint64_t MemoryManager::pagesPagedOut() const { return pagesOut_; }
+
+std::uint64_t MemoryManager::residentMemory(std::uint64_t processId) const {
+    const auto table = pageTables_.find(processId);
+    if (table == pageTables_.end()) return 0;
+    const auto pages = std::count_if(table->second.begin(), table->second.end(),
+                                     [](const PageTableEntry& e) { return e.valid; });
+    return static_cast<std::uint64_t>(pages) * frameSize_;
+}
+
+void MemoryManager::setFlushInterval(std::chrono::milliseconds interval) { flushInterval_ = interval; }
+
+void MemoryManager::backingStoreChanged() {
+    storeDirty_ = true;
+    flushBackingStore();
+}
+
+void MemoryManager::flushBackingStore(bool force) {
+    using Clock = std::chrono::steady_clock;
+    if (!storeDirty_) return;
+    const auto start = Clock::now();
+    if (!force && flushInterval_.count() > 0) {
+        // Wait at least the interval, and at least 9x the last write's duration, so
+        // rewriting a large store never takes more than ~10% of the scheduler's time.
+        const auto wait = std::max<Clock::duration>(flushInterval_, 9 * lastFlushCost_);
+        if (start - lastFlush_ < wait) return;
+    }
+    syncBackingStoreFile();
+    storeDirty_ = false;
+    lastFlush_ = Clock::now();
+    lastFlushCost_ = lastFlush_ - start;
+}
 
 // Format:
 //   PID=1 PAGE=2

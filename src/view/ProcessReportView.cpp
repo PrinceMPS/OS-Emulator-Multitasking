@@ -19,11 +19,12 @@ void ProcessReportView::renderReport(std::ostream& os, const SystemSnapshot& sna
     }
     os << "\n";
 
-    // inished Processes Section
+    // Finished Processes Section (includes processes shut down by a memory access violation)
     os << "Finished processes:\n";
     for (const auto& proc : snapshot.finishedProcesses) {
         os << std::left << std::setw(16) << proc.name << " (" << proc.timestamp << ") "
-           << std::setw(12) << "Finished" << std::right << std::setw(8)
+           << std::setw(12) << (proc.status == "Violated" ? "Violated" : "Finished")
+           << std::right << std::setw(8)
            << proc.currentInstruction << " / " << proc.totalInstructions << "\n";
     }
 }

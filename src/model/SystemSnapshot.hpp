@@ -16,6 +16,7 @@ struct ProcessSnapshot {
     std::string status = "Ready";
     std::uint64_t id = 0;          // PID for process-smi
     std::uint64_t memoryUsage = 0; // bytes allocated to this process
+    std::uint64_t residentMemory = 0; // bytes of this process currently in physical frames
 
     ProcessSnapshot() = default;
     ProcessSnapshot(std::string processName,

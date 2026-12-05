@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <unordered_set>
 
 struct Configuration {
     unsigned cpus = 4;
@@ -77,5 +78,7 @@ private:
     std::uint64_t idleTicks_ = 0, activeTicks_ = 0;
     std::vector<std::unique_ptr<Entry>> processes_;
     std::deque<Entry*> ready_;
+    std::unordered_set<std::string> names_;  // every process name, for O(1) duplicate checks
+    std::vector<Entry*> sleeping_;          // processes released by SLEEP, awaiting wake-up
     std::vector<Core> cores_;
 };

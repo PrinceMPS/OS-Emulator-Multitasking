@@ -42,8 +42,10 @@ std::vector<Instruction> generateProgram(const std::string& processName,
     program.reserve(count);
 
     const auto randomAddress = [&]() -> std::uint64_t {
+        // Any in-bounds uint16 address in [0, memorySize - 2], unaligned included, so
+        // generated workloads also exercise accesses that straddle a page boundary.
         if (memorySize < 2) return 0;
-        return (static_cast<std::uint64_t>(random()) % (memorySize / 2)) * 2;
+        return static_cast<std::uint64_t>(random()) % (memorySize - 1);
     };
 
     for (std::size_t i = 0; i < count; ++i) {

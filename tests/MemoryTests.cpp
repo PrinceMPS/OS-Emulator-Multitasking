@@ -109,6 +109,44 @@ int main() {
         assert(mm.ensurePageLoaded(2, 0) && mm.usedMemory() == 64);
         mm.releaseProcess(1); // idempotent
     }
+    // Resident memory per process counts only pages currently in frames.
+    {
+        MemoryManager mm; mm.initialize(128, 64, store); // 2 frames
+        mm.registerProcess(1, 256); mm.registerProcess(2, 256);
+        assert(mm.residentMemory(1) == 0 && mm.residentMemory(99) == 0);
+        mm.ensurePageLoaded(1, 0); mm.ensurePageLoaded(1, 1);
+        assert(mm.residentMemory(1) == 128);
+        mm.ensurePageLoaded(2, 0); // evicts P1 page 0 (FIFO)
+        assert(mm.residentMemory(1) == 64 && mm.residentMemory(2) == 64);
+        assert(mm.residentMemory(1) + mm.residentMemory(2) == mm.usedMemory());
+    }
+    // Throttled backing-store writes: changes reach the file once the interval
+    // passes or on a forced flush, never lost.
+    {
+        MemoryManager mm; mm.initialize(64, 64, store); // 1 frame
+        mm.setFlushInterval(std::chrono::hours(1));
+        mm.registerProcess(1, 128);
+        mm.writeMemory(1, 0, 0x2A); mm.writeMemory(1, 64, 1); // P1 page 0 swapped out
+        assert(mm.pagesPagedOut() == 1 && slurp(store).empty()); // pending, not yet written
+        mm.flushBackingStore();
+        assert(slurp(store).empty());                             // interval not reached
+        mm.flushBackingStore(true);
+        assert(slurp(store).find("PID=1 PAGE=0\n2A 00") == 0);
+        mm.setFlushInterval(std::chrono::milliseconds(0));
+        mm.releaseProcess(1);
+        assert(slurp(store).empty());                             // immediate again
+    }
+    // Model: the final backing-store state is written on shutdown.
+    {
+        {
+            Model m; A::configure(m, 1, 64, 64, store);
+            A::memory(m).setFlushInterval(std::chrono::hours(1));
+            A::memory(m).registerProcess(500, 128);
+            A::memory(m).writeMemory(500, 0, 7); A::memory(m).writeMemory(500, 64, 8);
+            assert(slurp(store).empty());
+        }
+        assert(slurp(store).find("PID=500 PAGE=0\n07 00") == 0);
+    }
     // Model hooks: idle/active tick accounting, memory roll, release on finish.
     {
         Model m; A::configure(m, 2, 1024, 64, store);
@@ -117,6 +155,11 @@ int main() {
         assert(A::memorySize(m, 0) == 128);
         A::tick(m); // one core busy, one idle
         assert(A::active(m) == 1 && A::idle(m) == 1);
+        {
+            const auto snap = m.getSnapshot();
+            assert(snap.runningProcesses.size() == 1 && snap.runningProcesses[0].memoryUsage == 128);
+            assert(snap.runningProcesses[0].residentMemory == A::memory(m).usedMemory());
+        }
         for (int i = 0; i < 5; ++i) A::tick(m);
         assert(m.getSnapshot().finishedProcesses.size() == 1);
         assert(A::memory(m).usedMemory() == 0);

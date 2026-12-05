@@ -1,6 +1,6 @@
-# CPU Scheduler Emulator
+# Multitasking OS Emulator
 
-A CPU scheduler emulator with a command-line interface, written in C++17 to practice operating systems concepts (CSOPESY). It reads commands from a prompt, parses them, and responds. The code is split into Model / View / Controller.
+A multitasking OS emulator with a command-line interface, written in C++17 for CSOPESY (MO2). It schedules processes across CPU cores (FCFS or round robin) and manages their memory with a demand-paging allocator backed by `csopesy-backing-store.txt`. The code is split into Model / View / Controller. The entry point (`main` function) is in `src/main.cpp`.
 
 ## Group members
 - Nono, Alec Marx  
@@ -18,12 +18,15 @@ reset existing processes.
 | Command           | Description                                       |
 | ----------------- | ------------------------------------------------- |
 | `initialize`      | Initializes the processor configuration           |
-| `screen -s <name>` | Creates a process and opens its screen            |
+| `screen -s <name> <mem>` | Creates a process with `<mem>` bytes and opens its screen |
+| `screen -c <name> [<mem>] "<instructions>"` | Creates a process running 1-50 user-defined instructions and opens its screen |
 | `screen -r <name>` | Reattaches to an unfinished process               |
 | `screen -ls`      | Lists CPU usage and running/finished processes     |
 | `scheduler-start` | Starts generating dummy processes                 |
 | `scheduler-stop`  | Stops generating dummy processes                  |
 | `report-util`     | Generates the CPU utilization report              |
+| `process-smi`     | Summarizes CPU/memory utilization and the memory each process occupies |
+| `vmstat`          | Shows memory, CPU tick, and paging statistics     |
 | `process-demo`    | Shows process instructions executing tick by tick |
 | `help`            | Lists the available commands                      |
 | `exit`            | Quits the program                                 |
@@ -40,7 +43,7 @@ command below), then enter these commands one at a time:
 
 ```text
 initialize
-screen -s demo
+screen -s demo 256
 process-smi
 exit
 screen -ls
@@ -56,6 +59,59 @@ again after a few seconds to see updated progress. `screen -r demo` reports
 not found if the process has already finished. `report-util` writes the same
 summary as `screen -ls` to `csopesy-log.txt` in the working directory.
 
+`<mem>` must be a power of two between 64 and 65536 bytes; otherwise the console
+prints `invalid memory allocation`.
+
+### Memory (MO2)
+
+`screen -c` takes 1-50 semicolon-separated instructions in double quotes; an
+empty, malformed, or oversized list prints `invalid command`. Quotes inside the
+instructions may be escaped (`\"`). The memory size is optional: when omitted,
+the process gets the smallest power of two (64..65536 bytes) that covers every
+READ/WRITE address in its instructions, so the spec's sample without a size runs
+as written. Numeric literals above 65535 clamp to 65535. Supported instructions:
+
+| Instruction | Effect |
+| ----------- | ------ |
+| `DECLARE var value` | Sets `var` to a uint16 value |
+| `ADD var a b` / `SUBTRACT var a b` | `a` and `b` are variables or uint16 literals; results clamp to 0..65535 |
+| `SLEEP ticks` | Yields the CPU for 0..255 ticks |
+| `PRINT("text")` / `PRINT("text" + var)` | Appends a log line |
+| `READ var 0xADDR` | Loads the uint16 at `ADDR` into `var` (0 if never written) |
+| `WRITE 0xADDR value` | Stores a uint16 variable or literal at `ADDR` |
+| `FOR([instructions], repeats)` | Repeats a block; nests up to three levels |
+
+Example (the spec scenario):
+
+```text
+screen -c process2 "DECLARE varA 10; DECLARE varB 5; ADD varA varA varB; WRITE 0x500 varA; READ varC 0x500; PRINT(\"Result: \" + varC)"
+process-smi
+exit
+screen -c badproc 256 "WRITE 0x500 42"
+exit
+screen -r badproc
+```
+
+`screen -c` attaches like `screen -s`, so `process-smi` shows `Result: 15` once
+the process finishes. Addresses are little-endian uint16 slots within the
+process's own memory; an access outside it shuts the process down, and
+`screen -r` then prints `Process <name> shut down due to memory access violation
+error that occurred at HH:MM:SS. 0x500 invalid.` Each process may hold at most 32
+variables (a 64-byte symbol table); further declarations are ignored.
+
+Memory is demand-paged: no frames are allocated at creation. Before an
+instruction runs on a core, the pages it touches (page 0 for the symbol table,
+plus the target page(s) of READ/WRITE) are faulted in. When no frame is free, the
+oldest resident page (FIFO) is evicted to `csopesy-backing-store.txt`, which can
+be inspected at any time. While the scheduler runs, the file is rewritten at most
+every 100 ms (longer for very large stores, keeping file I/O near 10% of the
+time) and once more on exit, so it may trail the in-memory store by a fraction of
+a second. `vmstat` reports total/used/free memory, idle/active/total CPU ticks,
+and pages paged in/out. Main-menu `process-smi` lists each process that has
+pages in memory, with its resident bytes (these add up to the Memory Usage line)
+and its allocated size. `screen -ls` lists processes that were shut down as
+`Violated`.
+
 For generated workloads, enter `scheduler-start` in the main menu, wait a few
 seconds, then enter `scheduler-stop` and `screen -ls`. Existing processes keep
 executing after generation stops. PRINT logs appear only inside their process
@@ -63,13 +119,21 @@ screens; they do not interrupt the main menu.
 
 ### Configuration
 
-The included `config.txt` uses the PDF sample values. Edit it before launching
-and initializing. Supported schedulers are `"fcfs"` and `"rr"`; CPU count is
-1..128. Quantum, generation frequency, and instruction bounds accept 1..2^32;
-execution delay accepts 0..2^32. The minimum instruction bound must not exceed
-the maximum. Large instruction bounds allocate correspondingly large programs.
+`config.txt` holds eleven space-separated settings. Edit it before launching
+and initializing; no recompilation is needed. Supported schedulers are `"fcfs"`
+and `"rr"`; CPU count is 1..128. Quantum, generation frequency, and instruction
+bounds accept 1..2^32; execution delay accepts 0..2^32. The minimum instruction
+bound must not exceed the maximum. Large instruction bounds allocate
+correspondingly large programs.
 
-The background runtime advances one simulated CPU tick every 10 ms. Each core
+The memory settings `max-overall-mem`, `mem-per-frame`, `min-mem-per-proc`, and
+`max-mem-per-proc` must each be a power of two in 64..65536 bytes. The frame size
+must not exceed total memory, and the per-process minimum must not exceed the
+maximum. Frames = `max-overall-mem / mem-per-frame`; `scheduler-start` gives each
+generated process a random power-of-two size between the per-process bounds. To
+watch paging under pressure, try `max-overall-mem 256` with `mem-per-frame 64`.
+
+The background runtime advances one simulated CPU tick every 1 ms. Each core
 executes at most one leaf instruction per tick, with configured delays retaining
 the core. Sleeping processes release their core. Round robin preempts after the
 configured quantum; FCFS retains a core until the process sleeps or finishes.
@@ -138,7 +202,7 @@ build\mo3.exe
 If wildcards are not expanded by your shell, list the files explicitly:
 
 ```bat
-g++ -std=c++17 -Isrc src/main.cpp src/controller/Controller.cpp src/controller/commands/ScreenLsCommand.cpp src/controller/commands/ReportUtilCommand.cpp src/model/Model.cpp src/view/View.cpp src/view/AsciiArt.cpp src/view/ProcessReportView.cpp src/model/Process.cpp -o build/mo3.exe
+g++ -std=c++17 -Isrc src/main.cpp src/controller/Controller.cpp src/controller/commands/ScreenLsCommand.cpp src/controller/commands/ReportUtilCommand.cpp src/model/Model.cpp src/model/Process.cpp src/model/MemoryManager.cpp src/model/InstructionParser.cpp src/view/View.cpp src/view/AsciiArt.cpp src/view/ProcessReportView.cpp src/view/MemoryView.cpp -o build/mo3.exe
 ```
 
 ## Process instruction engine
@@ -149,7 +213,7 @@ From PowerShell in the repository root, build and launch the application:
 
 ```powershell
 New-Item -ItemType Directory -Force build | Out-Null
-g++ -std=c++17 -Wall -Wextra -pthread -Isrc src/main.cpp src/controller/Controller.cpp src/controller/commands/ScreenLsCommand.cpp src/controller/commands/ReportUtilCommand.cpp src/model/Model.cpp src/view/View.cpp src/view/AsciiArt.cpp src/view/ProcessReportView.cpp src/model/Process.cpp -o build/mo3.exe
+g++ -std=c++17 -Wall -Wextra -pthread -Isrc src/main.cpp src/controller/Controller.cpp src/controller/commands/ScreenLsCommand.cpp src/controller/commands/ReportUtilCommand.cpp src/model/Model.cpp src/model/Process.cpp src/model/MemoryManager.cpp src/model/InstructionParser.cpp src/view/View.cpp src/view/AsciiArt.cpp src/view/ProcessReportView.cpp src/view/MemoryView.cpp -o build/mo3.exe
 if ($LASTEXITCODE -eq 0) { ./build/mo3.exe }
 ```
 
@@ -183,8 +247,9 @@ core when the state is Sleeping and check wake eligibility using `wakeTick()`.
 Variables remain private to the process until completion, then are cleared;
 logs remain available for finished-process reports.
 
-`generateProgram(name, count, seed)` creates reproducible randomized workloads
-covering all six instruction types, with the default PRINT message
+`generateProgram(name, count, seed, memorySize)` creates reproducible randomized
+workloads covering all eight instruction types (READ/WRITE use in-bounds
+addresses, including ones that straddle a page boundary), with the default PRINT message
 `Hello world from <process_name>!`. Count is the exact number of executed leaf
 instructions, including loop repetitions. Programs can also be constructed explicitly
 for quiz scenarios. The background runtime uses this engine for screen-created
@@ -200,7 +265,7 @@ engine is also tested through a separate executable.
 
 ```powershell
 New-Item -ItemType Directory -Force build | Out-Null
-g++ -std=c++17 -Wall -Wextra -Isrc tests/ProcessTests.cpp src/model/Process.cpp -o build/process-tests.exe
+g++ -std=c++17 -Wall -Wextra -Isrc tests/ProcessTests.cpp src/model/Process.cpp src/model/MemoryManager.cpp -o build/process-tests.exe
 if ($LASTEXITCODE -eq 0) { ./build/process-tests.exe }
 ```
 
@@ -221,6 +286,14 @@ All process instruction tests passed.
 screen navigation, duplicate and missing names, background execution under FCFS
 and round robin, finished-process access, workload generation, and report export.
 Test fixtures are stored under the ignored `build/` directory.
+
+`make test` also runs the MO2 suites. Parser tests cover semicolon splitting,
+the 1-50 instruction limit, hex addresses, escaped quotes, PRINT with variables,
+nested FOR, and the spec's `Result: 15` and access-violation programs. Memory
+tests cover demand paging, FIFO eviction, backing-store persistence, throttled
+backing-store writes (including the final write on exit), per-process resident
+memory, and the vmstat counters. The menu tests also drive `screen -c`, `vmstat`, main-menu
+`process-smi`, `invalid memory allocation`, and memory configuration errors.
 
 `make test` also runs snapshot/report and deterministic scheduler tests. The
 scheduler checks exact FCFS order, RR quantum turns and fairness, distinct core
@@ -260,7 +333,12 @@ src/
   model/
     Model.*               configuration, process registry, background runtime
     Process.*             process state, instruction execution, randomized programs
+    MemoryManager.*       demand paging, FIFO replacement, backing store
+    InstructionParser.*   parses screen -c instruction strings
+    SystemSnapshot.hpp    read-only state for reports
   view/
     View.*                all console output
+    ProcessReportView.*   screen -ls / report-util listing
+    MemoryView.*          process-smi and vmstat output
     AsciiArt.*            renders text as figlet-style ASCII art
 ```
