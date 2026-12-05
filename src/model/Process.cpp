@@ -160,6 +160,27 @@ Process::Process(std::uint64_t id, std::string name, std::vector<Instruction> pr
     normalize();
 }
 
+Process::Process(std::uint64_t id, std::string name, ProgramFactory factory,
+                 std::uint64_t memorySize, MemoryManager* memoryManager)
+    : id_(id), name_(std::move(name)), factory_(std::move(factory.make)),
+      memorySize_(memorySize), memoryManager_(memoryManager) {}
+
+void Process::ensureLoaded() {
+    if (!factory_) return;
+    auto factory = std::move(factory_);
+    factory_ = nullptr;
+    program_ = factory();
+    validate(program_);
+    stack_.push_back({&program_, 0, 1});
+    normalize();
+}
+
+void Process::releaseProgram() {
+    stack_.clear();
+    std::vector<Instruction>().swap(program_); // actually return the memory
+    factory_ = nullptr;
+}
+
 void Process::normalize() {
     if (state_ == State::Violated) return;
     while (!stack_.empty()) {
@@ -177,6 +198,7 @@ void Process::normalize() {
     }
     state_ = State::Finished;
     variables_.clear();
+    releaseProgram();
 }
 
 bool Process::canWriteVariable(const std::string& variable) const {
@@ -200,6 +222,7 @@ std::int64_t Process::resolve(const Operand& operand) {
 Process::StepResult Process::step(std::uint64_t tick) {
     if (state_ == State::Finished || state_ == State::Violated) return StepResult::Finished;
     if (state_ == State::Sleeping && tick < wakeTick_) return StepResult::Sleeping;
+    ensureLoaded();
     state_ = State::Ready;
     // A final SLEEP retains variables until its wake tick.
     normalize();
@@ -274,7 +297,8 @@ Process::StepResult Process::step(std::uint64_t tick) {
     }
     }
     ++executed_;
-    if (state_ != State::Sleeping) normalize();
+    if (state_ == State::Violated) releaseProgram();
+    else if (state_ != State::Sleeping) normalize();
     return state_ == State::Violated ? StepResult::Finished : StepResult::Executed;
 }
 

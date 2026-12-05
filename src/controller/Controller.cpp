@@ -127,14 +127,10 @@ bool Controller::handleCommand(const std::string& line) {
         try { program=InstructionParser::parse(line.substr(quote+1,close-quote-1)); }
         catch (...) { view_.showMessage("invalid command"); return true; }
         if (mem.empty()) memorySize = defaultMemorySize(program);
+        // Stays in the main menu (guide #10); view the process later with screen -r <name>.
         std::string message;
-        if (!model_.createProcessWithInstructions(name,memorySize,std::move(program),message)) {
-            view_.showMessage(message);
-            return true;
-        }
-        // Attach like screen -s, so PRINT output stays viewable via process-smi after completion.
-        attached_=name; view_.clearScreen(); view_.showMessage(model_.processInfo(name));
-        view_.showMessage("Type process-smi for updated details and logs; exit to return to the main menu.");
+        model_.createProcessWithInstructions(name,memorySize,std::move(program),message);
+        view_.showMessage(message);
         return true;
     }
 
@@ -174,8 +170,8 @@ bool Controller::handleCommand(const std::string& line) {
         view_.showMessage(model_.vmstatReport()); return true;
     }
 
-    if (command == "scheduler-start") {
-        view_.showMessage(tokens.size() == 1 ? model_.setGenerating(true) : "Usage: scheduler-start");
+    if (command == "scheduler-start" || command == "scheduler-test") { // quiz uses scheduler-test
+        view_.showMessage(tokens.size() == 1 ? model_.setGenerating(true) : "Usage: " + command);
         return true;
     }
 

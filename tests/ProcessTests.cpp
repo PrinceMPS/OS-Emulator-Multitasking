@@ -2,6 +2,7 @@
 #include "model/Process.hpp"
 
 #include <cassert>
+#include <functional>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -222,6 +223,43 @@ int main() {
 
         std::filesystem::remove(storeA);
         std::filesystem::remove(storeB);
+    }
+
+    // Deferred programs: identical execution to an eagerly built program, and the
+    // generated leaf count is exact (the scheduler reports it as the total).
+    {
+        std::function<std::uint64_t(const std::vector<I>&)> leaves = [&](const std::vector<I>& program) {
+            std::uint64_t n = 0;
+            for (const auto& instruction : program)
+                n += instruction.type == I::Type::For ? instruction.repeats * leaves(instruction.body) : 1;
+            return n;
+        };
+        for (std::uint32_t seed = 0; seed < 200; ++seed) {
+            const std::size_t count = 1 + seed % 37;
+            assert(leaves(generateProgram("lazy", count, seed, 256)) == count);
+        }
+        bool built = false;
+        Process lazy(300, "lazy", Process::ProgramFactory([&] {
+            built = true;
+            return generateProgram("lazy", 60, 7, 256);
+        }), 256);
+        Process eager(301, "lazy", generateProgram("lazy", 60, 7, 256), 256);
+        assert(!built && lazy.state() == Process::State::Ready && lazy.requiredPages(64).empty());
+        lazy.ensureLoaded();
+        assert(built && lazy.requiredPages(64) == eager.requiredPages(64));
+        for (std::uint64_t tick = 0; tick < 100000 && eager.state() != Process::State::Finished; ++tick) {
+            eager.step(tick);
+            lazy.step(tick);
+            assert(lazy.state() == eager.state() && lazy.executedInstructions() == eager.executedInstructions());
+        }
+        assert(lazy.state() == Process::State::Finished && lazy.executedInstructions() == 60);
+        assert(lazy.logs() == eager.logs());
+        // step() also loads a deferred program on its own.
+        Process selfLoading(302, "self", Process::ProgramFactory([] {
+            return std::vector<I>{I::print("hi")};
+        }));
+        selfLoading.step(0);
+        assert(selfLoading.state() == Process::State::Finished && selfLoading.logs().at(0) == "hi");
     }
 
     std::cout << "All process instruction tests passed.\n";

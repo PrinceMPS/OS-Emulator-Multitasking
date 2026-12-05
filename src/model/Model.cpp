@@ -173,14 +173,19 @@ void Model::create(const std::string& name, std::uint64_t memorySize) {
     std::mt19937 random(static_cast<std::uint32_t>(nextId_));
     const auto count = std::uniform_int_distribution<std::uint64_t>(
         config_.minInstructions, config_.maxInstructions)(random);
-    auto program = generateProgram(name, static_cast<std::size_t>(count), random(), memorySize);
-    const auto total = instructionCount(program);
+    const auto seed = static_cast<std::uint32_t>(random());
     // Unit tests may mark a model initialized without configuring a memory manager.
     MemoryManager* memory = memoryManager_.isInitialized() ? &memoryManager_ : nullptr;
     auto entry = std::make_unique<Entry>();
-    entry->process = std::make_unique<Process>(nextId_, name, std::move(program),
-                                               memorySize, memory);
-    entry->total = total;
+    // The program is generated when the process first gets a core, not now: with
+    // batch-process-freq 1, thousands of queued processes would otherwise each hold
+    // a full program (about 300 KB for 1000-2000 instructions).
+    entry->process = std::make_unique<Process>(nextId_, name,
+        Process::ProgramFactory([name, count, seed, memorySize] {
+            return generateProgram(name, static_cast<std::size_t>(count), seed, memorySize);
+        }),
+        memorySize, memory);
+    entry->total = count; // generateProgram yields exactly `count` executed instructions
     entry->memorySize = memorySize;
     entry->delay = config_.delay;
     entry->timestamp = currentTimestamp();
@@ -347,6 +352,7 @@ void Model::advance() {
         auto& core = cores_[index];
         if (!core.entry && !ready_.empty()) {
             core.entry = ready_.front(); ready_.pop_front();
+            core.entry->process->ensureLoaded();
             core.entry->queued = false;
             core.entry->core = static_cast<int>(index);
             core.slice = 0;

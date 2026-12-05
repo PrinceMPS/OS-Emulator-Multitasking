@@ -96,25 +96,53 @@ int main() {
             require(waitFinished(model, "demo"), "Background completion while attached");
             require(command("process-smi").second.find("Finished!") != std::string::npos, "Attached finished details");
             command("exit");
-            require(command("screen -r demo").second.find("not found") != std::string::npos, "Finished screen unavailable");
+            {   // MO2: finished processes stay viewable through screen -r.
+                const auto finished = command("screen -r demo").second;
+                require(controller.prompt() == "demo> " && finished.find("Finished!") != std::string::npos,
+                        "Finished process reattaches");
+                require(command("screen -c other 256 \"PRINT(\\\"x\\\")\"").second.find("Process screen commands") !=
+                        std::string::npos, "screen -c isolated inside a screen");
+                command("exit");
+            }
             require(command("screen -ls").second.find("demo") != std::string::npos, "Finished process retained");
             require(command("report-util").second.find("csopesy-log.txt") != std::string::npos, "Report export");
             std::ifstream report("csopesy-log.txt");
             std::stringstream contents; contents << report.rdbuf();
             require(contents.str() == model.utilization(), "Report matches listing");
-            // screen -c: spec sample attaches, runs, and keeps its PRINT output viewable.
-            command("screen -c proc1 2048 \"DECLARE varA 10; DECLARE varB 5; ADD varA varA varB; "
-                    "WRITE 0x500 varA; READ varC 0x500; PRINT(\\\"Result: \\\" + varC)\"");
-            require(controller.prompt() == "proc1> ", "screen -c attaches");
-            require(waitOutput(command, "process-smi", "Finished!"), "screen -c completion");
-            require(command("process-smi").second.find("\"Result: 15\"") != std::string::npos, "screen -c result");
-            require(command("screen -c other 256 \"PRINT(\\\"x\\\")\"").second.find("Process screen commands") !=
-                    std::string::npos, "screen -c isolated inside a screen");
-            command("exit");
-            require(command("screen -c badproc 256 \"WRITE 0x500 42\"").first && controller.prompt() == "badproc> ",
-                    "Violating process attaches");
-            require(waitOutput(command, "process-smi", "0x500 invalid."), "Attached violation details");
-            command("exit");
+            auto waitViolation = [&](const std::string& name) {
+                auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                while (std::chrono::steady_clock::now() < deadline) {
+                    if (model.getViolation(name).violated) return true;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                return false;
+            };
+            // screen -c stays in the main menu (guide #10); screen -r shows the result.
+            require(command("screen -c proc1 2048 \"DECLARE varA 10; DECLARE varB 5; ADD varA varA varB; "
+                            "WRITE 0x500 varA; READ varC 0x500; PRINT(\\\"Result: \\\" + varC)\"").second ==
+                    "Created process proc1.\n" && controller.prompt() == "main> ", "screen -c stays in main menu");
+            require(waitFinished(model, "proc1"), "screen -c completion");
+            {
+                const auto result = command("screen -r proc1").second;
+                require(controller.prompt() == "proc1> " && result.find("\"Result: 15\"") != std::string::npos &&
+                        result.find("Finished!") != std::string::npos, "screen -c result via screen -r");
+                command("exit");
+            }
+            // Quiz Q5, step by step: screen -c without a memory size, screen -ls, screen -r.
+            command("screen -c faulty_process \"DECLARE varA 10; DECLARE varB 5; ADD varA varA varB; "
+                    "WRITE 0x500 varA; READ varC 0x500; PRINT(\\\"Variable A: \\\" + varA); "
+                    "PRINT(\\\"Result: \\\" + varC)\"");
+            require(waitFinished(model, "faulty_process"), "Q5 completion");
+            require(command("screen -ls").second.find("faulty_process") != std::string::npos, "Q5 screen -ls");
+            {
+                const auto q5 = command("screen -r faulty_process").second;
+                require(q5.find("\"Variable A: 15\"") != std::string::npos &&
+                        q5.find("\"Result: 15\"") != std::string::npos, "Q5 variables printed");
+                command("exit");
+            }
+            require(command("screen -c badproc 256 \"WRITE 0x500 42\"").second == "Created process badproc.\n",
+                    "Violating process created");
+            require(waitViolation("badproc"), "Violation occurs");
             const auto violation = command("screen -r badproc").second;
             require(violation.find("Process badproc shut down due to memory access violation error that occurred at ") == 0 &&
                     violation.find(". 0x500 invalid.\n") != std::string::npos && controller.prompt() == "main> ",
@@ -130,17 +158,9 @@ int main() {
             require(command("screen -c x 256 \"" + tooMany + "\"").second == "invalid command\n", "51 instructions");
             require(command("screen -c x 100 \"DECLARE x 1\"").second == "invalid memory allocation\n", "screen -c memory");
             require(controller.prompt() == "main> ", "Failed screen -c stays in main menu");
-            // Spec sample omits the memory size: it defaults to fit 0x500 (2048 bytes).
-            command("screen -c process2 \"DECLARE varA 10; DECLARE varB 5; ADD varA varA varB; "
-                    "WRITE 0x500 varA; READ varC 0x500; PRINT(\\\"Result: \\\" + varC)\"");
-            require(controller.prompt() == "process2> ", "screen -c without memory attaches");
-            require(waitOutput(command, "process-smi", "Finished!"), "screen -c default-size completion");
-            require(command("process-smi").second.find("\"Result: 15\"") != std::string::npos,
-                    "screen -c default size fits addresses");
-            command("exit");
             command("screen -c far \"WRITE 0x20000 1\""); // beyond 65536: still a violation
-            require(waitOutput(command, "process-smi", "0x20000 invalid."), "Default size capped at 65536");
-            command("exit");
+            require(waitViolation("far") && command("screen -r far").second.find("0x20000 invalid.") != std::string::npos,
+                    "Default size capped at 65536");
             const auto smi = command("process-smi").second;
             require(smi.find("PROCESS-SMI") != std::string::npos && smi.find("Memory Usage:") != std::string::npos &&
                     smi.find("/ 1024") != std::string::npos, "Main-menu process-smi");
@@ -150,7 +170,8 @@ int main() {
                 require(vm.find(label) != std::string::npos, "vmstat field");
             require(vm.find("Total memory (bytes): 1024") != std::string::npos, "vmstat reads config");
             require(command("vmstat now").second.find("Usage:") != std::string::npos, "vmstat usage");
-            command("scheduler-start");
+            require(command("scheduler-test").second.find("Process generation started") != std::string::npos,
+                    "scheduler-test alias");
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             command("scheduler-stop");
             require(std::regex_search(model.utilization(), std::regex("(^|\\n)p[0-9]+ ")), "Generated processes");
@@ -163,7 +184,22 @@ int main() {
             require(model.initialize("config.txt", message), "FCFS initialization");
             require(model.createProcess("fcfs-demo", message), "FCFS creation");
             require(waitFinished(model, "fcfs-demo"), "FCFS background execution");
-            require(!model.canAttach("fcfs-demo"), "Finished process attachment guard");
+            require(model.canAttach("fcfs-demo"), "Finished process stays viewable");
+        }
+        // The quiz's config.txt files, verbatim (note "delay-per-exec" and quantum-cycles 0).
+        for (const auto* quiz : {
+                 "num-cpu 2\nscheduler \"fcfs\"\nquantum-cycles 0\nbatch-process-freq 1\nmin-ins 4000\nmax-ins 4000\n"
+                 "delay-per-exec 0\nmax-overall-mem 512\nmem-per-frame 256\nmin-mem-per-proc 512\nmax-mem-per-proc 512\n",
+                 "num-cpu 16\nscheduler \"rr\"\nquantum-cycles 5\nbatch-process-freq 1\nmin-ins 1000\nmax-ins 2000\n"
+                 "delay-per-exec 1\nmax-overall-mem 32768\nmem-per-frame 32768\nmin-mem-per-proc 32768\nmax-mem-per-proc 32768\n",
+                 "num-cpu 1\nscheduler \"rr\"\nquantum-cycles 10\nbatch-process-freq 1\nmin-ins 1000\nmax-ins 1000\n"
+                 "delay-per-exec 0\nmax-overall-mem 256\nmem-per-frame 256\nmin-mem-per-proc 256\nmax-mem-per-proc 256\n",
+                 "num-cpu 32\nscheduler \"fcfs\"\nquantum-cycles 5\nbatch-process-freq 1\nmin-ins 100\nmax-ins 100\n"
+                 "delay-per-exec 0\nmax-overall-mem 4096\nmem-per-frame 64\nmin-mem-per-proc 512\nmax-mem-per-proc 512\n"}) {
+            { std::ofstream out("config.txt"); out << quiz; }
+            Model model;
+            std::string message;
+            require(model.initialize("config.txt", message), "Quiz config initializes: " + message);
         }
         std::cout.rdbuf(previous);
         fs::current_path(original);

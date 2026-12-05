@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -51,6 +52,19 @@ public:
 
     Process(std::uint64_t id, std::string name, std::vector<Instruction> program,
             std::uint64_t memorySize = 64, MemoryManager* memoryManager = nullptr);
+    // Deferred program: `factory` runs on the first ensureLoaded() or step(), so a
+    // process waiting in the ready queue holds no instructions. Used for generated
+    // workloads, where thousands of processes can be queued at once.
+    // Explicit wrapper, so `Process(id, name, {})` still means an empty program.
+    struct ProgramFactory {
+        explicit ProgramFactory(std::function<std::vector<Instruction>()> build) : make(std::move(build)) {}
+        std::function<std::vector<Instruction>()> make;
+    };
+    Process(std::uint64_t id, std::string name, ProgramFactory factory,
+            std::uint64_t memorySize = 64, MemoryManager* memoryManager = nullptr);
+    // Builds a deferred program now; no-op if already loaded. The scheduler calls this
+    // when the process gets a core, before asking requiredPages().
+    void ensureLoaded();
     // Execute at most one leaf instruction. Calls while sleeping do no work.
     // After SLEEP(X) at tick T, execution is eligible at T + X (next call for X=0).
     StepResult step(std::uint64_t tick);
@@ -74,19 +88,22 @@ private:
         std::size_t index;
         std::uint32_t remaining;
     };
-    // Stack frames point into this process's immutable program.
+    // Stack frames point into this process's program, which is never modified while
+    // loaded. It is released (freed) once the process finishes or is shut down.
     Process(const Process&) = delete;
     Process& operator=(const Process&) = delete;
     Process(Process&&) = delete;
     Process& operator=(Process&&) = delete;
 
     void normalize();
+    void releaseProgram();
     bool canWriteVariable(const std::string& variable) const;
     std::uint16_t readVariable(const std::string& variable) const;
     std::int64_t resolve(const Operand& operand);
     std::uint64_t id_;
     std::string name_;
-    const std::vector<Instruction> program_;
+    std::vector<Instruction> program_;
+    std::function<std::vector<Instruction>()> factory_; // set until a deferred program is loaded
     std::vector<Frame> stack_;
     std::unordered_map<std::string, std::uint16_t> variables_;
     std::vector<std::string> logs_;

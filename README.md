@@ -19,10 +19,10 @@ reset existing processes.
 | ----------------- | ------------------------------------------------- |
 | `initialize`      | Initializes the processor configuration           |
 | `screen -s <name> <mem>` | Creates a process with `<mem>` bytes and opens its screen |
-| `screen -c <name> [<mem>] "<instructions>"` | Creates a process running 1-50 user-defined instructions and opens its screen |
+| `screen -c <name> [<mem>] "<instructions>"` | Creates a process running 1-50 user-defined instructions (stays in the main menu) |
 | `screen -r <name>` | Reattaches to an unfinished or finished process    |
 | `screen -ls`      | Lists CPU usage and running/finished processes     |
-| `scheduler-start` | Starts generating dummy processes                 |
+| `scheduler-start` | Starts generating dummy processes (alias: `scheduler-test`) |
 | `scheduler-stop`  | Stops generating dummy processes                  |
 | `report-util`     | Generates the CPU utilization report              |
 | `process-smi`     | Summarizes CPU/memory utilization and the memory each process occupies |
@@ -85,15 +85,15 @@ Example (the spec scenario):
 
 ```text
 screen -c process2 "DECLARE varA 10; DECLARE varB 5; ADD varA varA varB; WRITE 0x500 varA; READ varC 0x500; PRINT(\"Result: \" + varC)"
-process-smi
+screen -ls
+screen -r process2
 exit
 screen -c badproc 256 "WRITE 0x500 42"
-exit
 screen -r badproc
 ```
 
-`screen -c` attaches like `screen -s`, so `process-smi` shows `Result: 15` once
-the process finishes. Addresses are little-endian uint16 slots within the
+`screen -c` creates the process and stays in the main menu; `screen -r process2`
+then opens its screen, which shows `Result: 15` once the process finishes. Addresses are little-endian uint16 slots within the
 process's own memory; an access outside it shuts the process down, and
 `screen -r` then prints `Process <name> shut down due to memory access violation
 error that occurred at HH:MM:SS. 0x500 invalid.` Each process may hold at most 32
@@ -126,8 +126,12 @@ and initializing; no recompilation is needed. Supported schedulers are `"fcfs"`
 and `"rr"`; CPU count is 1..128. Quantum accepts 0..2^32, generation frequency
 and instruction bounds accept 1..2^32, and `delay-per-exec` accepts 0..2^32.
 The legacy spelling `delays-per-exec` is also accepted. The minimum instruction
-bound must not exceed the maximum. Large instruction bounds allocate
-correspondingly large programs.
+bound must not exceed the maximum. A generated process builds its program only
+when it first gets a CPU and frees it when it finishes, so queued processes cost
+little memory. Processes that have started keep their program until they finish:
+with large instruction bounds and few runnable cores (for example one 32 KB frame
+for every process), memory grows while `scheduler-start` runs, so stop it with
+`scheduler-stop` once you have what you need.
 
 The memory settings `max-overall-mem`, `mem-per-frame`, `min-mem-per-proc`, and
 `max-mem-per-proc` must each be a power of two in 64..65536 bytes. The frame size
