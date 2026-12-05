@@ -20,7 +20,7 @@ reset existing processes.
 | `initialize`      | Initializes the processor configuration           |
 | `screen -s <name> <mem>` | Creates a process with `<mem>` bytes and opens its screen |
 | `screen -c <name> [<mem>] "<instructions>"` | Creates a process running 1-50 user-defined instructions and opens its screen |
-| `screen -r <name>` | Reattaches to an unfinished process               |
+| `screen -r <name>` | Reattaches to an unfinished or finished process    |
 | `screen -ls`      | Lists CPU usage and running/finished processes     |
 | `scheduler-start` | Starts generating dummy processes                 |
 | `scheduler-stop`  | Stops generating dummy processes                  |
@@ -33,8 +33,8 @@ reset existing processes.
 
 Inside a process screen, `process-smi` shows its ID, instruction progress, status,
 and PRINT logs. `exit` returns to the main menu while execution continues.
-Finished processes remain listed, but cannot be reattached after leaving their
-screen. Process names must be unique, including names of finished processes.
+Finished processes remain listed and can be reattached to review their logs.
+Process names must be unique, including names of finished processes.
 
 ### Try the main menu and process screens
 
@@ -55,8 +55,8 @@ exit
 ```
 
 The prompt changes from `main>` to `demo>` when attached. Use `process-smi`
-again after a few seconds to see updated progress. `screen -r demo` reports
-not found if the process has already finished. `report-util` writes the same
+again after a few seconds to see updated progress. `screen -r demo` can reopen
+the process screen after completion to review its logs. `report-util` writes the same
 summary as `screen -ls` to `csopesy-log.txt` in the working directory.
 
 `<mem>` must be a power of two between 64 and 65536 bytes; otherwise the console
@@ -111,6 +111,8 @@ and pages paged in/out. Main-menu `process-smi` lists each process that has
 pages in memory, with its resident bytes (these add up to the Memory Usage line)
 and its allocated size. `screen -ls` lists processes that were shut down as
 `Violated`.
+The scheduler dispatches at most one process per physical frame. Configurations
+with fewer frames than CPUs therefore leave the remaining cores idle.
 
 For generated workloads, enter `scheduler-start` in the main menu, wait a few
 seconds, then enter `scheduler-stop` and `screen -ls`. Existing processes keep
@@ -121,8 +123,9 @@ screens; they do not interrupt the main menu.
 
 `config.txt` holds eleven space-separated settings. Edit it before launching
 and initializing; no recompilation is needed. Supported schedulers are `"fcfs"`
-and `"rr"`; CPU count is 1..128. Quantum, generation frequency, and instruction
-bounds accept 1..2^32; execution delay accepts 0..2^32. The minimum instruction
+and `"rr"`; CPU count is 1..128. Quantum accepts 0..2^32, generation frequency
+and instruction bounds accept 1..2^32, and `delay-per-exec` accepts 0..2^32.
+The legacy spelling `delays-per-exec` is also accepted. The minimum instruction
 bound must not exceed the maximum. Large instruction bounds allocate
 correspondingly large programs.
 

@@ -55,7 +55,9 @@ std::vector<Instruction> generateProgram(const std::string& processName,
         case 1: program.push_back(Instruction::declare("x", value)); break;
         case 2: program.push_back(Instruction::add("x", std::string("x"), value)); break;
         case 3: program.push_back(Instruction::subtract("x", std::string("x"), value)); break;
-        case 4: program.push_back(Instruction::sleep(random() % 256)); break;
+        // Keep generated workloads moving so concurrent jobs can expose memory
+        // pressure; long random sleeps made a five-second paging run mostly idle.
+        case 4: program.push_back(Instruction::sleep(random() % 4)); break;
         case 5: {
             const auto repeats = static_cast<std::uint32_t>(
                 std::min<std::size_t>(count - i, 1 + random() % 3));

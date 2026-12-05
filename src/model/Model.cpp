@@ -77,11 +77,13 @@ Configuration readConfig(const std::string& path) {
             throw std::runtime_error("Invalid or duplicate configuration: " + key);
     }
     const std::vector<std::string> keys = {"num-cpu", "scheduler", "quantum-cycles",
-        "batch-process-freq", "min-ins", "max-ins", "delays-per-exec",
+        "batch-process-freq", "min-ins", "max-ins",
         "max-overall-mem", "mem-per-frame", "min-mem-per-proc", "max-mem-per-proc"};
-    if (values.size() != keys.size()) throw std::runtime_error("Expected eleven configuration settings");
+    if (values.size() != keys.size() + 1) throw std::runtime_error("Expected eleven configuration settings");
     for (const auto& key : keys)
         if (!values.count(key)) throw std::runtime_error("Missing configuration: " + key);
+    if (values.count("delay-per-exec") == values.count("delays-per-exec"))
+        throw std::runtime_error("Missing or duplicate configuration: delay-per-exec");
     auto number = [&](const std::string& key, std::uint64_t low, std::uint64_t high) {
         const auto& value = values.at(key);
         if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos)
@@ -98,11 +100,11 @@ Configuration readConfig(const std::string& path) {
         result.scheduler = result.scheduler.substr(1, result.scheduler.size() - 2);
     if (result.scheduler != "fcfs" && result.scheduler != "rr")
         throw std::runtime_error("scheduler must be fcfs or rr");
-    result.quantum = number("quantum-cycles", 1, maximum);
+    result.quantum = number("quantum-cycles", 0, maximum);
     result.batchFrequency = number("batch-process-freq", 1, maximum);
     result.minInstructions = number("min-ins", 1, maximum);
     result.maxInstructions = number("max-ins", 1, maximum);
-    result.delay = number("delays-per-exec", 0, maximum);
+    result.delay = number(values.count("delay-per-exec") ? "delay-per-exec" : "delays-per-exec", 0, maximum);
     if (result.minInstructions > result.maxInstructions)
         throw std::runtime_error("min-ins must not exceed max-ins");
     // MO2: every memory setting is a power of two in [2^6, 2^16] bytes.
@@ -266,8 +268,7 @@ bool Model::canAttach(const std::string& name) const {
     std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& entry : processes_)
         if (entry->process->name() == name)
-            return entry->process->state() != Process::State::Finished &&
-                   entry->process->state() != Process::State::Violated;
+            return entry->process->state() != Process::State::Violated;
     return false;
 }
 
@@ -334,7 +335,15 @@ void Model::advance() {
     std::sort(woken.begin(), woken.end(),
               [](const Entry* a, const Entry* b) { return a->process->id() < b->process->id(); });
     for (auto* entry : woken) enqueue(entry);
-    for (std::size_t index = 0; index < cores_.size(); ++index) {
+    // Avoid dispatching more processes concurrently than there are physical
+    // frames. Otherwise a one-frame configuration can report every CPU busy
+    // while all cores continuously replace the same frame between instructions.
+    std::size_t dispatchLimit = cores_.size();
+    if (memoryManager_.isInitialized() && memoryManager_.frameSize() > 0) {
+        dispatchLimit = std::min<std::size_t>(dispatchLimit,
+            memoryManager_.totalMemory() / memoryManager_.frameSize());
+    }
+    for (std::size_t index = 0; index < dispatchLimit; ++index) {
         auto& core = cores_[index];
         if (!core.entry && !ready_.empty()) {
             core.entry = ready_.front(); ready_.pop_front();
