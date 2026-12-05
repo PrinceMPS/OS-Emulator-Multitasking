@@ -65,7 +65,7 @@ int main() {
             require(command("initialize").second.find("failed") != std::string::npos, "Missing memory settings");
             for (const auto* memory : {
                      "max-overall-mem 1000\nmem-per-frame 64\nmin-mem-per-proc 64\nmax-mem-per-proc 256\n",
-                     "max-overall-mem 1024\nmem-per-frame 32\nmin-mem-per-proc 64\nmax-mem-per-proc 256\n",
+                     "max-overall-mem 1024\nmem-per-frame 4\nmin-mem-per-proc 64\nmax-mem-per-proc 256\n",
                      "max-overall-mem 1024\nmem-per-frame 64\nmin-mem-per-proc 64\nmax-mem-per-proc 131072\n",
                      "max-overall-mem 1024\nmem-per-frame 64\nmin-mem-per-proc 512\nmax-mem-per-proc 256\n",
                      "max-overall-mem 64\nmem-per-frame 128\nmin-mem-per-proc 64\nmax-mem-per-proc 256\n"}) {
